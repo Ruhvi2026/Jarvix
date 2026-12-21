@@ -86,7 +86,17 @@ class AIOrchestrator(
                 )
 
                 // Determine action based on task intent
-                val actionToExecute: UIAction = determineActionFromTask(task, screenObs)
+                val actionToExecute: UIAction? = determineActionFromTask(task, screenObs)
+                if (actionToExecute == null) {
+                    _state.value = _state.value.copy(
+                        currentState = ExecutionState.FAILED,
+                        logMessages = _state.value.logMessages + listOf(
+                            "No supported device-action intent was detected.",
+                            "No device action was executed. Conversational AI is not configured in this build yet."
+                        )
+                    )
+                    return@launch
+                }
 
                 // 3. EXECUTE / RUNNING phase
                 _state.value = _state.value.copy(
@@ -156,17 +166,19 @@ class AIOrchestrator(
         }
     }
 
-    private fun determineActionFromTask(task: String, screenObs: ScreenObservation): UIAction {
+    private fun determineActionFromTask(task: String, screenObs: ScreenObservation): UIAction? {
         val lowerTask = task.lowercase()
         return when {
             lowerTask.startsWith("open ") || lowerTask.startsWith("launch ") -> {
                 val pkg = task.substringAfter(" ").trim()
                 UIAction.LaunchTarget(pkg)
             }
-            lowerTask.contains("back") -> UIAction.PressBack
-            lowerTask.contains("scroll down") || lowerTask.contains("scroll") -> UIAction.Scroll(forward = true)
-            lowerTask.contains("tap") || lowerTask.contains("click") -> {
-                val targetName = task.substringAfter("tap").substringAfter("click").trim()
+            lowerTask == "back" ||
+                    lowerTask == "go back" || lowerTask.startsWith("go back ") ||
+                    lowerTask == "press back" || lowerTask.startsWith("press back ") -> UIAction.PressBack
+            lowerTask.startsWith("scroll ") || lowerTask == "scroll" -> UIAction.Scroll(forward = true)
+            lowerTask.startsWith("tap ") || lowerTask.startsWith("click ") -> {
+                val targetName = task.trim().replaceFirst(Regex("(?i)^(tap|click)\\s+"), "")
                 val element = screenObs.elements.find {
                     it.text?.contains(targetName, ignoreCase = true) == true ||
                     it.contentDescription?.contains(targetName, ignoreCase = true) == true ||
@@ -177,21 +189,14 @@ class AIOrchestrator(
                 )
                 UIAction.Tap(uiTarget)
             }
-            lowerTask.contains("type") || lowerTask.contains("input") -> {
-                val textToInput = task.substringAfter("type").substringAfter("input").trim()
+            lowerTask.startsWith("type ") || lowerTask.startsWith("input ") -> {
+                val textToInput = task.trim().replaceFirst(Regex("(?i)^(type|input)\\s+"), "")
                 val target = screenObs.elements.find { it.isEditable }?.let {
                     UiTarget(viewIdResourceName = it.viewIdResourceName)
                 } ?: UiTarget()
                 UIAction.InputText(textToInput, target)
             }
-            else -> {
-                val match = screenObs.elements.firstOrNull { it.isClickable }
-                if (match != null) {
-                    UIAction.Tap(UiTarget(text = match.text))
-                } else {
-                    UIAction.PressBack
-                }
-            }
+            else -> null
         }
     }
 }
