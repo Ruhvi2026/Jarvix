@@ -122,4 +122,41 @@ class AIOrchestratorTest {
         val currentState = orchestrator.state.value.currentState
         assertEquals(ExecutionState.CANCELLED, currentState)
     }
+
+    @Test
+    fun testNaturalLanguageQuestionDoesNotTriggerDeviceAction() = runTest {
+        val fakeController = FakeDeviceController()
+        val orchestrator = AIOrchestrator(fakeController)
+
+        orchestrator.submitTask("does this voice recognizer support Bengali")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(ExecutionState.FAILED, orchestrator.state.value.currentState)
+        assertNull(fakeController.lastExecutedAction)
+        assertTrue(orchestrator.state.value.logMessages.any {
+            it.contains("No device action was executed")
+        })
+    }
+
+    @Test
+    fun testBengaliAndOrdinaryTextDoNotTriggerFallbackActions() = runTest {
+        val fakeController = FakeDeviceController()
+        val orchestrator = AIOrchestrator(fakeController)
+
+        val unsupportedInputs = listOf(
+            "Hello Jarvix",
+            "বাংলায় আমাকে সাহায্য করো",
+            "what does back mean?"
+        )
+
+        for (input in unsupportedInputs) {
+            orchestrator.submitTask(input)
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertNull("Unexpected device action for input: $input", fakeController.lastExecutedAction)
+            assertTrue(orchestrator.state.value.logMessages.any {
+                it.contains("No device action was executed")
+            })
+        }
+    }
+
 }
