@@ -1,6 +1,7 @@
 *.iml
 .gradle
 /local.properties
+local.properties
 /.idea/caches
 /.idea/libraries
 /.idea/modules.xml
@@ -12,5 +13,12 @@
 /captures
 .externalNativeBuild
 .cxx
-local.properties
 .kotlin/
+
+# Secrets & Environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.keystore
