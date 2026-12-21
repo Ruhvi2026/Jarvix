@@ -1,0 +1,53 @@
+package com.example.jarvix.domain
+
+import com.example.jarvix.domain.model.ActionResult
+import com.example.jarvix.domain.model.DeviceInfo
+import com.example.jarvix.domain.model.ErrorCode
+import com.example.jarvix.domain.model.ExecutionState
+import com.example.jarvix.domain.model.ScreenObservation
+import com.example.jarvix.domain.model.UIAction
+import com.example.jarvix.domain.model.UiTarget
+
+/**
+ * Domain interface defining hardware and OS automation contracts for JarviX.
+ */
+interface DeviceController {
+    /**
+     * Retrieves current device specifications and OS information.
+     */
+    suspend fun getDeviceInfo(): DeviceInfo
+
+    /**
+     * Captures current active screen node tree and window metrics.
+     */
+    suspend fun observeScreen(): ScreenObservation
+
+    /**
+     * Executes a single semantic [UIAction] on the device.
+     */
+    suspend fun executeAction(action: UIAction): ActionResult = when (action) {
+        is UIAction.Tap -> tap(action.target)
+        is UIAction.LongPress -> longPress(action.target)
+        is UIAction.InputText -> inputText(action.text, action.target)
+        is UIAction.Swipe -> swipe(action.startX, action.startY, action.endX, action.endY, action.durationMs)
+        is UIAction.Scroll -> scroll(action.forward)
+        is UIAction.PressBack -> pressBack()
+        is UIAction.LaunchTarget -> launchTarget(action.packageName)
+    }
+
+    suspend fun launchTarget(packageName: String): ActionResult
+    suspend fun tap(target: UiTarget): ActionResult
+    suspend fun longPress(target: UiTarget): ActionResult
+    suspend fun inputText(text: String, target: UiTarget): ActionResult
+    suspend fun swipe(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long = 300L
+    ): ActionResult = ActionResult(status = ExecutionState.FAILED, errorCode = ErrorCode.CAPABILITY_UNAVAILABLE)
+
+    suspend fun scroll(forward: Boolean): ActionResult
+    suspend fun pressBack(): ActionResult
+    suspend fun waitForStableScreen(timeoutMillis: Long = 5000L): Boolean
+}

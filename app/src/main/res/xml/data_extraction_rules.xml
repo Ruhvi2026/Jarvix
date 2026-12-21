@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="database" path="jarvix_memory_database" />
+        <exclude domain="database" path="jarvix_memory_database-wal" />
+        <exclude domain="database" path="jarvix_memory_database-shm" />
+        <exclude domain="sharedpref" path="jarvix_prefs.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="database" path="jarvix_memory_database" />
+        <exclude domain="database" path="jarvix_memory_database-wal" />
+        <exclude domain="database" path="jarvix_memory_database-shm" />
+        <exclude domain="sharedpref" path="jarvix_prefs.xml" />
+    </device-transfer>
+</data-extraction-rules>

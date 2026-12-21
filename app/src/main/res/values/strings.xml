@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Jarvix</string>
+    <string name="accessibility_service_description">Jarvix Accessibility Service for automated gestures and semantics observation</string>
+</resources>

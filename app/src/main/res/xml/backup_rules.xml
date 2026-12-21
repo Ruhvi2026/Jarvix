@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="database" path="jarvix_memory_database" />
+    <exclude domain="database" path="jarvix_memory_database-wal" />
+    <exclude domain="database" path="jarvix_memory_database-shm" />
+    <exclude domain="sharedpref" path="jarvix_prefs.xml" />
+</full-backup-content>
