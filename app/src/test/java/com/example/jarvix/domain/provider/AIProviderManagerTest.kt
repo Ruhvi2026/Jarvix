@@ -187,7 +187,7 @@ class AIProviderManagerTest {
 
     @Test
     fun testDefaultProviderManagerInitializationAndSwitching() = runTest {
-        val defaultManager = com.example.jarvix.createDefaultProviderManager()
+        val defaultManager = com.example.jarvix.di.createDefaultProviderManager()
 
         assertEquals(3, defaultManager.getSttProviders().size)
         assertEquals(2, defaultManager.getLlmProviders().size)

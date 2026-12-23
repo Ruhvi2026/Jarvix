@@ -1,0 +1,99 @@
+package com.example.jarvix.di
+
+import android.content.Context
+import com.example.jarvix.data.database.MemoryDatabase
+import com.example.jarvix.data.datastore.SystemMemoryDataStore
+import com.example.jarvix.data.repository.MemoryRepository
+import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
+import com.example.jarvix.device.adapter.MobileRunBridgeAdapter
+import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
+import com.example.jarvix.device.app.PackageManagerAppResolver
+import com.example.jarvix.device.audio.AssistantEarconPlayer
+import com.example.jarvix.device.audio.CallStateMonitor
+import com.example.jarvix.device.controller.ExecutionRouter
+import com.example.jarvix.device.stt.AndroidNativeSttProvider
+import com.example.jarvix.device.stt.GoogleVoiceSttProvider
+import com.example.jarvix.device.stt.SttManager
+import com.example.jarvix.device.stt.WhisperSttProvider
+import com.example.jarvix.device.tools.CommunicationToolsAdapter
+import com.example.jarvix.device.tools.SystemToolsAdapter
+import com.example.jarvix.device.tts.TtsManager
+import com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy
+import com.example.jarvix.domain.provider.AIProviderManager
+import com.example.jarvix.domain.provider.CloudGatewayLlmProvider
+import com.example.jarvix.domain.provider.DefaultAIProviderManager
+import com.example.jarvix.domain.provider.LocalOnDeviceLlmProvider
+import com.example.jarvix.domain.provider.fake.FakeSttProvider
+import com.example.jarvix.orchestrator.AIOrchestrator
+
+/**
+ * Builds a default [AIProviderManager] populated with real Android STT and LLM providers
+ * when [context] is supplied, or safe preview/test doubles when [context] is null.
+ */
+fun createDefaultProviderManager(context: Context? = null): AIProviderManager {
+    return DefaultAIProviderManager().apply {
+        if (context != null) {
+            registerSttProvider(AndroidNativeSttProvider(context))
+            registerSttProvider(GoogleVoiceSttProvider(context))
+            registerSttProvider(WhisperSttProvider())
+        } else {
+            registerSttProvider(FakeSttProvider("android_native_stt", "Android Native Speech Recognizer", available = true))
+            registerSttProvider(FakeSttProvider("google_voice_stt", "Google Voice Speech Recognizer", available = true))
+            registerSttProvider(FakeSttProvider("whisper_stt", "Whisper Speech-To-Text Provider", available = true))
+        }
+        registerLlmProvider(CloudGatewayLlmProvider(context = context))
+        registerLlmProvider(LocalOnDeviceLlmProvider(context))
+    }
+}
+
+class JarvixContainer(appContext: Context) {
+    val providerManager: AIProviderManager = createDefaultProviderManager(appContext)
+    val sttManager: SttManager = SttManager(providers = providerManager.getSttProviders())
+    val autonomyPolicy: DefaultAutonomyPolicy = DefaultAutonomyPolicy()
+    val memoryRepository: MemoryRepository = run {
+        val db = MemoryDatabase.getDatabase(appContext)
+        MemoryRepository(
+            workingMemoryDao = db.workingMemoryDao(),
+            episodicMemoryDao = db.episodicMemoryDao(),
+            semanticMemoryDao = db.semanticMemoryDao(),
+            proceduralMemoryDao = db.proceduralMemoryDao(),
+            systemMemoryDataStore = SystemMemoryDataStore(appContext),
+            database = db,
+            preferredContactDao = db.preferredContactDao()
+        )
+    }
+    val appResolver: PackageManagerAppResolver = PackageManagerAppResolver(appContext)
+    val accessibilityAdapter: AccessibilityDeviceAdapter = AccessibilityDeviceAdapter()
+    val shizukuAdapter: ShizukuDeviceAdapter = ShizukuDeviceAdapter()
+    val mobileRunAdapter: MobileRunBridgeAdapter = MobileRunBridgeAdapter()
+    val executionRouter: ExecutionRouter = ExecutionRouter(
+        accessibilityAdapter = accessibilityAdapter,
+        shizukuAdapter = shizukuAdapter,
+        mobileRunBridgeAdapter = mobileRunAdapter
+    )
+    val systemToolsAdapter: SystemToolsAdapter = SystemToolsAdapter(appContext)
+    val communicationToolsAdapter: CommunicationToolsAdapter = CommunicationToolsAdapter(appContext)
+    val callStateMonitor: CallStateMonitor = CallStateMonitor(appContext)
+    val earconPlayer: AssistantEarconPlayer = AssistantEarconPlayer()
+    val ttsManager: TtsManager = TtsManager(appContext, callStateMonitor)
+
+    fun attachToOrchestrator(orchestrator: AIOrchestrator) {
+        orchestrator.setProviderManager(providerManager)
+        orchestrator.setAutonomyPolicy(autonomyPolicy)
+        orchestrator.setMemoryRepository(memoryRepository)
+        orchestrator.setAppResolver(appResolver)
+        orchestrator.setDeviceController(executionRouter)
+        orchestrator.setSystemToolsAdapter(systemToolsAdapter)
+        orchestrator.setCommunicationToolsAdapter(communicationToolsAdapter)
+        orchestrator.setCallStateMonitor(callStateMonitor)
+    }
+
+    fun release() {
+        ttsManager.release()
+        callStateMonitor.stop()
+        shizukuAdapter.unregisterLifecycleListeners()
+        providerManager.getLlmProviders()
+            .filterIsInstance<LocalOnDeviceLlmProvider>()
+            .forEach { it.close() }
+    }
+}
