@@ -18,10 +18,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.jarvix.MainActivity
 import com.example.jarvix.R
+import com.example.jarvix.data.datastore.SystemMemoryDataStore
 import com.example.jarvix.device.audio.AssistantEarconPlayer
 import com.example.jarvix.device.audio.CallStateMonitor
-import com.example.jarvix.device.wake.AndroidKeywordWakeWordEngine
 import com.example.jarvix.device.wake.WakeWordEngine
+import com.example.jarvix.device.wake.WakeWordEngineMode
+import com.example.jarvix.device.wake.createWakeWordEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,21 +32,34 @@ import kotlinx.coroutines.launch
 
 /**
  * Android 14/15 compliant foreground service (type="microphone") listening for "JarviX" / "Jarvis".
+ * Supports toggling between legacy SpeechRecognizer loop and Silero VAD + Acoustic WakeWordEngine.
  * Automatically pauses microphone capture during any active or ringing cellular/VoIP call.
  */
 class WakeWordService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val systemMemoryDataStore by lazy { SystemMemoryDataStore(this) }
     private lateinit var callStateMonitor: CallStateMonitor
     private lateinit var wakeEngine: WakeWordEngine
     private val earconPlayer = AssistantEarconPlayer()
     private var manuallyPaused = false
+    private var currentEngineModeKey: String = WakeWordEngineMode.LEGACY_SPEECH_RECOGNIZER.key
+    private var isListeningStarted = false
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         callStateMonitor = CallStateMonitor(this).also { it.start() }
-        wakeEngine = AndroidKeywordWakeWordEngine(this)
+        wakeEngine = createWakeWordEngine(this, currentEngineModeKey)
+
+        serviceScope.launch {
+            systemMemoryDataStore.wakeWordEngineModeFlow.collect { newModeKey ->
+                if (newModeKey != currentEngineModeKey) {
+                    currentEngineModeKey = newModeKey
+                    rebindWakeEngine()
+                }
+            }
+        }
 
         serviceScope.launch {
             callStateMonitor.isCallActiveFlow.collect { inCall ->
@@ -68,6 +83,7 @@ class WakeWordService : Service() {
             ACTION_STOP -> {
                 cancelTriggerNotification()
                 isRunningInForeground = false
+                isListeningStarted = false
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -99,12 +115,27 @@ class WakeWordService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
             isRunningInForeground = false
+            isListeningStarted = false
             stopSelf()
             return START_NOT_STICKY
         }
 
         updateNotification("Listening for \"JarviX\" / \"Jarvis\"...")
+        isListeningStarted = true
+        startWakeEngineListening()
 
+        return START_STICKY
+    }
+
+    private fun rebindWakeEngine() {
+        wakeEngine.stop()
+        wakeEngine = createWakeWordEngine(this, currentEngineModeKey)
+        if (isListeningStarted && !manuallyPaused && !callStateMonitor.isCallActive()) {
+            startWakeEngineListening()
+        }
+    }
+
+    private fun startWakeEngineListening() {
         wakeEngine.start(
             onWakeChime = {
                 if (!callStateMonitor.isCallActive() && !manuallyPaused) {
@@ -136,12 +167,11 @@ class WakeWordService : Service() {
                 }
             }
         )
-
-        return START_STICKY
     }
 
     override fun onDestroy() {
         isRunningInForeground = false
+        isListeningStarted = false
         cancelTriggerNotification()
         wakeEngine.stop()
         callStateMonitor.stop()

@@ -82,6 +82,7 @@ dependencies {
         exclude(group = "org.tensorflow", module = "tensorflow-lite-support-api")
     }
     implementation(libs.mediapipe.tasks.genai)
+    implementation(libs.onnxruntime.android)
 
     testImplementation(libs.androidx.core)
     testImplementation(libs.androidx.junit)

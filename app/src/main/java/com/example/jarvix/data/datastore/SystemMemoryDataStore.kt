@@ -61,6 +61,7 @@ class SystemMemoryDataStore(private val context: Context) {
         val WHISPER_ENDPOINT_URL = stringPreferencesKey("whisper_endpoint_url")
         val WHISPER_MODEL_NAME = stringPreferencesKey("whisper_model_name")
         val MOBILERUN_BRIDGE_URL = stringPreferencesKey("mobilerun_bridge_url")
+        val WAKE_WORD_ENGINE_MODE = stringPreferencesKey("wake_word_engine_mode")
     }
 
     private val encryptedSecrets: EncryptedSecretsStore by lazy {
@@ -92,6 +93,7 @@ class SystemMemoryDataStore(private val context: Context) {
     val whisperApiKeyFlow: Flow<String> = encryptedSecrets.whisperApiKeyFlow
     val mobileRunBridgeUrlFlow: Flow<String> = safeData.map { it[MOBILERUN_BRIDGE_URL] ?: "" }
     val mobileRunApiKeyFlow: Flow<String> = encryptedSecrets.mobileRunApiKeyFlow
+    val wakeWordEngineModeFlow: Flow<String> = safeData.map { it[WAKE_WORD_ENGINE_MODE] ?: com.example.jarvix.device.wake.WakeWordEngineMode.LEGACY_SPEECH_RECOGNIZER.key }
 
     suspend fun migrateSecretsIfNeeded() {
         encryptedSecrets.migrateLegacyCloudApiKeyIfNeeded(this)
@@ -127,6 +129,7 @@ class SystemMemoryDataStore(private val context: Context) {
     suspend fun setWhisperApiKey(key: String) { encryptedSecrets.setWhisperApiKey(key) }
     suspend fun setMobileRunBridgeUrl(url: String) { context.dataStore.edit { it[MOBILERUN_BRIDGE_URL] = url } }
     suspend fun setMobileRunApiKey(key: String) { encryptedSecrets.setMobileRunApiKey(key) }
+    suspend fun setWakeWordEngineMode(modeKey: String) { context.dataStore.edit { it[WAKE_WORD_ENGINE_MODE] = modeKey } }
 
     suspend fun wipeCredentialsAndSettings() {
         encryptedSecrets.clearAllSecrets()

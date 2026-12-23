@@ -8,6 +8,11 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.example.jarvix.device.audio.AudioCaptureManager
+import com.example.jarvix.device.audio.AudioFrameConsumer
+import com.example.jarvix.device.audio.SileroVadDetector
+import com.example.jarvix.device.audio.VadDetector
+import java.io.Closeable
 
 /**
  * Pluggable wake-word detector interface so the app can run the zero-bloat Android
@@ -28,6 +33,23 @@ interface WakeWordEngine {
     fun pause()
     fun resume()
     fun stop()
+}
+
+/**
+ * Pluggable acoustic keyword spotter hook (e.g., Sherpa-ONNX / openWakeWord ONNX).
+ */
+interface KeywordSpotterEngine : Closeable {
+    /**
+     * Feeds a 16kHz PCM frame and returns true immediately if the wake keyword fires.
+     */
+    fun feedPcmFrame(frame: ShortArray): Boolean
+
+    /**
+     * Resets internal detector state.
+     */
+    fun reset()
+
+    override fun close() {}
 }
 
 /**
@@ -293,5 +315,183 @@ class AndroidKeywordWakeWordEngine(
     companion object {
         private const val COOLDOWN_MS = 2000L
         private const val TRAILING_SILENCE_FLUSH_MS = 2400L
+    }
+}
+
+/**
+ * Acoustic WakeWordEngine powered by 16kHz PCM streaming from [AudioCaptureManager],
+ * [VadDetector] speech gating, and pluggable [KeywordSpotterEngine].
+ *
+ * Respects pause(), resume(), and stop() deterministically to prevent audio capture collisions.
+ */
+class VadGatedWakeWordEngine @JvmOverloads constructor(
+    private val context: Context? = null,
+    private val audioCaptureManager: AudioCaptureManager = AudioCaptureManager(context),
+    private val vadDetector: VadDetector = SileroVadDetector(context),
+    private val keywordSpotter: KeywordSpotterEngine? = null,
+    private val sttFallbackEngine: WakeWordEngine? = context?.let { AndroidKeywordWakeWordEngine(it) },
+    private val cooldownMs: Long = 2000L,
+    private val silenceThresholdFrames: Int = 25, // 25 frames * 32ms = 800ms
+    private val maxCaptureMs: Long = 6000L
+) : WakeWordEngine, AudioFrameConsumer {
+
+    @Volatile
+    private var isRunningState = false
+    @Volatile
+    private var isPausedState = false
+    @Volatile
+    private var isCapturingState = false
+
+    val isRunning: Boolean get() = isRunningState
+    val isPaused: Boolean get() = isPausedState
+    val isCapturing: Boolean get() = isCapturingState
+
+    private var onWakeChimeCallback: (() -> Unit)? = null
+    private var onCommandCapturedCallback: ((String) -> Unit)? = null
+
+    private var lastTriggerMs = 0L
+    private var captureStartMs = 0L
+    private var consecutiveSilenceFrames = 0
+
+    override fun isAvailable(): Boolean {
+        if (context != null && !audioCaptureManager.hasRecordAudioPermission()) {
+            return false
+        }
+        return true
+    }
+
+    @Synchronized
+    override fun start(
+        onWakeChime: () -> Unit,
+        onCommandCaptured: (trailingCommand: String) -> Unit
+    ) {
+        onWakeChimeCallback = onWakeChime
+        onCommandCapturedCallback = onCommandCaptured
+        isRunningState = true
+        isPausedState = false
+        resetInternalState()
+
+        if (keywordSpotter != null || sttFallbackEngine == null) {
+            audioCaptureManager.registerFrameConsumer(this)
+            audioCaptureManager.start()
+        } else {
+            sttFallbackEngine.start(onWakeChime, onCommandCaptured)
+        }
+    }
+
+    @Synchronized
+    override fun pause() {
+        isPausedState = true
+        isCapturingState = false
+        consecutiveSilenceFrames = 0
+        audioCaptureManager.unregisterFrameConsumer(this)
+        audioCaptureManager.stop()
+        keywordSpotter?.reset()
+        vadDetector.resetState()
+        sttFallbackEngine?.pause()
+    }
+
+    @Synchronized
+    override fun resume() {
+        if (!isRunningState) return
+        isPausedState = false
+        isCapturingState = false
+        consecutiveSilenceFrames = 0
+        keywordSpotter?.reset()
+        vadDetector.resetState()
+        if (keywordSpotter != null || sttFallbackEngine == null) {
+            audioCaptureManager.registerFrameConsumer(this)
+            audioCaptureManager.start()
+        } else {
+            sttFallbackEngine.resume()
+        }
+    }
+
+    @Synchronized
+    override fun stop() {
+        isRunningState = false
+        isPausedState = false
+        isCapturingState = false
+        consecutiveSilenceFrames = 0
+        audioCaptureManager.unregisterFrameConsumer(this)
+        audioCaptureManager.stop()
+        keywordSpotter?.reset()
+        vadDetector.resetState()
+        sttFallbackEngine?.stop()
+        onWakeChimeCallback = null
+        onCommandCapturedCallback = null
+    }
+
+    @Synchronized
+    override fun onAudioFrame(pcmFrame: ShortArray) {
+        if (!isRunningState || isPausedState) return
+
+        val now = System.currentTimeMillis()
+
+        if (isCapturingState) {
+            val prob = vadDetector.isSpeech(pcmFrame)
+            if (prob < 0.35f) {
+                consecutiveSilenceFrames++
+            } else {
+                consecutiveSilenceFrames = 0
+            }
+
+            val elapsed = now - captureStartMs
+            if (consecutiveSilenceFrames >= silenceThresholdFrames || elapsed >= maxCaptureMs) {
+                isCapturingState = false
+                consecutiveSilenceFrames = 0
+                lastTriggerMs = System.currentTimeMillis()
+                keywordSpotter?.reset()
+                vadDetector.resetState()
+
+                onCommandCapturedCallback?.invoke("")
+            }
+            return
+        }
+
+        if (now - lastTriggerMs < cooldownMs) {
+            return
+        }
+
+        val triggered = if (keywordSpotter != null) {
+            keywordSpotter.feedPcmFrame(pcmFrame)
+        } else {
+            vadDetector.isSpeech(pcmFrame) >= 0.5f
+        }
+
+        if (triggered) {
+            lastTriggerMs = now
+            isCapturingState = true
+            captureStartMs = now
+            consecutiveSilenceFrames = 0
+            onWakeChimeCallback?.invoke()
+        }
+    }
+
+    private fun resetInternalState() {
+        isCapturingState = false
+        consecutiveSilenceFrames = 0
+        lastTriggerMs = 0L
+        captureStartMs = 0L
+        keywordSpotter?.reset()
+        vadDetector.resetState()
+    }
+}
+
+enum class WakeWordEngineMode(val key: String, val label: String) {
+    LEGACY_SPEECH_RECOGNIZER("legacy_speech_recognizer", "SpeechRecognizer (Legacy)"),
+    VAD_ACOUSTIC("vad_acoustic", "Silero VAD + Acoustic (Phase 6)");
+
+    companion object {
+        fun fromKey(key: String?): WakeWordEngineMode {
+            return entries.firstOrNull { it.key == key } ?: LEGACY_SPEECH_RECOGNIZER
+        }
+    }
+}
+
+fun createWakeWordEngine(context: Context, modeKey: String): WakeWordEngine {
+    return when (WakeWordEngineMode.fromKey(modeKey)) {
+        WakeWordEngineMode.VAD_ACOUSTIC -> VadGatedWakeWordEngine(context)
+        WakeWordEngineMode.LEGACY_SPEECH_RECOGNIZER -> AndroidKeywordWakeWordEngine(context)
     }
 }
