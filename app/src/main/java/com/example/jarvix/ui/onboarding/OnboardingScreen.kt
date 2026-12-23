@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.example.jarvix.BuildConfig
 import com.example.jarvix.accessibility.JarvixAccessibilityService
 import com.example.jarvix.data.datastore.CallConfirmationMode
 import com.example.jarvix.data.datastore.SearchEngine
@@ -40,7 +41,7 @@ import kotlinx.coroutines.launch
  * Alexa-style 6-step guided onboarding wizard:
  * 1. Welcome & Privacy
  * 2. Essential Runtime Permissions (Mic, Notifications, Contacts, Phone & SIM, SMS)
- * 3. Accessibility & Battery Optimization (Xiaomi HyperOS friendly)
+ * 3. Accessibility & Battery Optimization (Xiaomi HyperOS friendly - Power Edition only)
  * 4. Default Digital Assistant (ROLE_ASSISTANT)
  * 5. Wake Word, 3-sec Follow-Up, Brief Mode & Call Safety
  * 6. Quick First Win Test
@@ -53,8 +54,13 @@ fun OnboardingScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var step by remember { mutableIntStateOf(0) }
-    val totalSteps = 6
+    
+    val visibleSteps = remember {
+        if (BuildConfig.IS_POWER_EDITION) listOf(0, 1, 2, 3, 4, 5) else listOf(0, 1, 3, 4, 5)
+    }
+    var stepIndex by remember { mutableIntStateOf(0) }
+    val totalSteps = visibleSteps.size
+    val step = visibleSteps[stepIndex]
 
     val searchEngineKey by dataStore.defaultSearchEngineFlow.collectAsState(initial = SearchEngine.DUCKDUCKGO.key)
     val callModeKey by dataStore.callConfirmationModeFlow.collectAsState(initial = CallConfirmationMode.CONFIRM_BEFORE_CALL.key)
@@ -120,13 +126,13 @@ fun OnboardingScreen(
     ) {
         Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Text(
-                text = "JarviX Setup (${step + 1}/$totalSteps)",
+                text = "JarviX Setup (${stepIndex + 1}/$totalSteps)",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary
             )
             Spacer(modifier = Modifier.height(6.dp))
             LinearProgressIndicator(
-                progress = { (step + 1).toFloat() / totalSteps },
+                progress = { (stepIndex + 1).toFloat() / totalSteps },
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(24.dp))
@@ -308,22 +314,22 @@ fun OnboardingScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = {
-                if (step > 0) step -= 1
+                if (stepIndex > 0) stepIndex -= 1
                 else scope.launch {
                     dataStore.setOnboardingCompleted(true)
                     onFinished(null)
                 }
             }) {
-                Text(if (step > 0) "Back" else "Skip")
+                Text(if (stepIndex > 0) "Back" else "Skip")
             }
             Button(onClick = {
-                if (step < totalSteps - 1) step += 1
+                if (stepIndex < totalSteps - 1) stepIndex += 1
                 else scope.launch {
                     dataStore.setOnboardingCompleted(true)
                     onFinished(null)
                 }
             }) {
-                Text(if (step < totalSteps - 1) "Next" else "Finish")
+                Text(if (stepIndex < totalSteps - 1) "Next" else "Finish")
             }
         }
     }

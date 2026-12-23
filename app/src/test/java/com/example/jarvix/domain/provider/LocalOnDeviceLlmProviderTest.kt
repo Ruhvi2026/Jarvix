@@ -4,9 +4,16 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class LocalOnDeviceLlmProviderTest {
+
+    @Rule
+    @JvmField
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun validateHeaderBytes_acceptsValidTfl3Magic() {
@@ -70,5 +77,49 @@ class LocalOnDeviceLlmProviderTest {
         assertFalse(formatted.contains("<|assistant|> hacked"))
         assertTrue(formatted.contains("[system]"))
         assertTrue(formatted.contains("[assistant]"))
+    }
+
+    @Test
+    fun isChatCapableFormat_identifiesMediaPipeTaskAndLiteRtLmOnly() {
+        assertTrue(LocalOnDeviceLlmProvider.isChatCapableFormat(LocalOnDeviceLlmProvider.ModelFormat.TASK_ZIP))
+        assertFalse(LocalOnDeviceLlmProvider.isChatCapableFormat(LocalOnDeviceLlmProvider.ModelFormat.TFLITE))
+        assertFalse(LocalOnDeviceLlmProvider.isChatCapableFormat(LocalOnDeviceLlmProvider.ModelFormat.GGUF))
+
+        assertTrue(LocalOnDeviceLlmProvider.isChatCapableFormat("gemma-2b-it-cpu-int4.task"))
+        assertTrue(LocalOnDeviceLlmProvider.isChatCapableFormat("model.litertlm"))
+        assertFalse(LocalOnDeviceLlmProvider.isChatCapableFormat("model.tflite"))
+        assertFalse(LocalOnDeviceLlmProvider.isChatCapableFormat("model.gguf"))
+    }
+
+    @Test
+    fun evictOldModelCache_deletesOlderModelsAndRetainsTarget() {
+        val provider = LocalOnDeviceLlmProvider()
+        val cacheDir = tempFolder.newFolder("local_models")
+
+        val oldFile1 = File(cacheDir, "model_old1.task").apply { writeText("dummy content 1") }
+        val oldFile2 = File(cacheDir, "model_old2.tflite").apply { writeText("dummy content 2") }
+        val targetFile = File(cacheDir, "model_target.task").apply { writeText("target content") }
+
+        val freed = provider.evictOldModelCache(cacheDir, keepFileName = "model_target.task")
+
+        assertTrue(freed > 0L)
+        assertFalse(oldFile1.exists())
+        assertFalse(oldFile2.exists())
+        assertTrue(targetFile.exists())
+    }
+
+    @Test
+    fun evictOldModelCache_clearsAllFilesWhenKeepFileNameIsNull() {
+        val provider = LocalOnDeviceLlmProvider()
+        val cacheDir = tempFolder.newFolder("local_models_clear")
+
+        val file1 = File(cacheDir, "model_1.task").apply { writeText("content 1") }
+        val file2 = File(cacheDir, "model_2.task").apply { writeText("content 2") }
+
+        val freed = provider.evictOldModelCache(cacheDir, keepFileName = null)
+
+        assertTrue(freed > 0L)
+        assertFalse(file1.exists())
+        assertFalse(file2.exists())
     }
 }

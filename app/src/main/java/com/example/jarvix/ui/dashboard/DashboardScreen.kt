@@ -90,20 +90,24 @@ fun DashboardScreen(
             color = MaterialTheme.colorScheme.onBackground
         )
         Spacer(modifier = Modifier.height(16.dp))
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AssistChip(
-                onClick = onNavigateToSettings,
-                label = { Text(if (liveAccessibility) "Accessibility: Ready" else "Accessibility: Off") }
-            )
-            AssistChip(
-                onClick = onNavigateToSettings,
-                label = { Text(if (liveShizuku) "Shizuku: Ready" else "Shizuku: Off") }
-            )
+        if (BuildConfig.IS_POWER_EDITION) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AssistChip(
+                    onClick = onNavigateToSettings,
+                    label = { Text(if (liveAccessibility) "Accessibility: Ready" else "Accessibility: Off") }
+                )
+                AssistChip(
+                    onClick = onNavigateToSettings,
+                    label = { Text(if (liveShizuku) "Shizuku: Ready" else "Shizuku: Off") }
+                )
+            }
+            Spacer(modifier = Modifier.height(32.dp))
+        } else {
+            Spacer(modifier = Modifier.height(16.dp))
         }
-        Spacer(modifier = Modifier.height(32.dp))
         Button(
             onClick = onNavigateToChat,
             modifier = Modifier.fillMaxWidth().height(56.dp)

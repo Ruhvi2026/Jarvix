@@ -831,6 +831,13 @@ fun SettingsScreen(
 
         // --- SECTION 2.6: Local On-Device Model Setup ---
         item {
+            val localProvider = remember(llmProviders) {
+                llmProviders.filterIsInstance<LocalOnDeviceLlmProvider>().firstOrNull()
+            }
+            var cachedModelsBytes by remember {
+                mutableStateOf(localProvider?.getCachedModelsSizeBytes() ?: 0L)
+            }
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
@@ -846,10 +853,38 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Select a local model file up to 10 GB (.tflite, .gguf, .task / .litertlm).",
+                        text = "Select a local model file up to 10 GB (.task, .litertlm, .tflite, .gguf).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "Format Compatibility:",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "• .task / .litertlm (MediaPipe GenAI / LiteRT-LM): Full on-device chat inference",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "• .tflite / .gguf: Header & integrity validation only (requires Cloud API key for chat)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(12.dp))
 
                     if (localModelUri.isNotBlank()) {
@@ -871,7 +906,7 @@ fun SettingsScreen(
                             onClick = {
                                 val intent = Intent(
                                     Intent.ACTION_VIEW,
-                                    Uri.parse("https://huggingface.co/models?search=llama-3.2-1b-tflite")
+                                    Uri.parse("https://huggingface.co/models?search=mediapipe+llm")
                                 )
                                 try {
                                     context.startActivity(intent)
@@ -891,6 +926,37 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Browse Model", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Cached on device: ${LocalOnDeviceLlmProvider.formatByteSize(cachedModelsBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    val freed = localProvider?.clearLocalModelCache() ?: 0L
+                                    cachedModelsBytes = localProvider?.getCachedModelsSizeBytes() ?: 0L
+                                    localModelStatusMessage = if (freed > 0) {
+                                        "Freed ${LocalOnDeviceLlmProvider.formatByteSize(freed)} from local cache."
+                                    } else {
+                                        "Local model cache is already empty."
+                                    }
+                                }
+                            },
+                            enabled = cachedModelsBytes > 0L
+                        ) {
+                            Text("Clear Local Model Cache")
                         }
                     }
 
@@ -1413,72 +1479,74 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Device: ${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT}) • App v${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_COMMIT_SHA})",
+                        text = "Device: ${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT}) • App v${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_COMMIT_SHA}) • Edition: ${if (BuildConfig.IS_POWER_EDITION) "Power" else "Standard (Google Play Safe)"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (accessibilityConnected) "Accessibility: Connected" else "Accessibility: Disabled",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            color = if (accessibilityConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                        )
-                        OutlinedButton(onClick = {
-                            try {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                )
-                            } catch (_: Exception) {
-                                Toast.makeText(context, "Unable to open Accessibility Settings.", Toast.LENGTH_SHORT).show()
-                            }
-                        }) {
-                            Text("Open Settings")
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val shizukuText = when {
-                            shizukuGranted -> "Shizuku: Granted & Active"
-                            shizukuInstalledAndRunning -> "Shizuku: Running (Needs Permission)"
-                            else -> "Shizuku: Not Running"
-                        }
-                        Text(
-                            text = shizukuText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            color = if (shizukuGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                shizukuAdapter?.requestShizukuPermission()
-                            },
-                            enabled = shizukuInstalledAndRunning && !shizukuGranted
+                    if (BuildConfig.IS_POWER_EDITION) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Grant")
+                            Text(
+                                text = if (accessibilityConnected) "Accessibility: Connected" else "Accessibility: Disabled",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                color = if (accessibilityConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
+                            OutlinedButton(onClick = {
+                                try {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "Unable to open Accessibility Settings.", Toast.LENGTH_SHORT).show()
+                                }
+                            }) {
+                                Text("Open Settings")
+                            }
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Must be started via Wireless Debugging in the Shizuku app first.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val shizukuText = when {
+                                shizukuGranted -> "Shizuku: Granted & Active"
+                                shizukuInstalledAndRunning -> "Shizuku: Running (Needs Permission)"
+                                else -> "Shizuku: Not Running"
+                            }
+                            Text(
+                                text = shizukuText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                color = if (shizukuGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    shizukuAdapter?.requestShizukuPermission()
+                                },
+                                enabled = shizukuInstalledAndRunning && !shizukuGranted
+                            ) {
+                                Text("Grant")
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Must be started via Wireless Debugging in the Shizuku app first.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

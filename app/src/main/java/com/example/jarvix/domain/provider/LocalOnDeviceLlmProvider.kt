@@ -192,6 +192,34 @@ class LocalOnDeviceLlmProvider(
         }
     }
 
+    fun getCachedModelsSizeBytes(): Long {
+        val ctx = context ?: return 0L
+        val cacheDir = File(ctx.filesDir, "local_models")
+        if (!cacheDir.exists() || !cacheDir.isDirectory) return 0L
+        return cacheDir.listFiles()?.sumOf { it.length() } ?: 0L
+    }
+
+    suspend fun clearLocalModelCache(): Long = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext 0L
+        val cacheDir = File(ctx.filesDir, "local_models")
+        clearInterpreter()
+        evictOldModelCache(cacheDir, keepFileName = null)
+    }
+
+    internal fun evictOldModelCache(cacheDir: File, keepFileName: String? = null): Long {
+        if (!cacheDir.exists() || !cacheDir.isDirectory) return 0L
+        var freed = 0L
+        cacheDir.listFiles()?.forEach { file ->
+            if (keepFileName == null || file.name != keepFileName) {
+                val len = file.length()
+                if (file.delete()) {
+                    freed += len
+                }
+            }
+        }
+        return freed
+    }
+
     /**
      * Copies a SAF `content://` model URI into app-private storage (up to [MAX_MODEL_BYTES] = 10 GB)
      * so MediaPipe [LlmInference] can open it via a direct filesystem path.
@@ -200,6 +228,8 @@ class LocalOnDeviceLlmProvider(
         return try {
             val cacheDir = File(ctx.filesDir, "local_models").apply { mkdirs() }
             val targetName = "model_${uri.toString().hashCode().toUInt()}$extension"
+            evictOldModelCache(cacheDir, targetName)
+
             val targetFile = File(cacheDir, targetName)
             if (targetFile.exists() && targetFile.length() >= MIN_MODEL_BYTES) {
                 return targetFile
@@ -352,6 +382,15 @@ class LocalOnDeviceLlmProvider(
         private const val HEADER_READ_BYTES = 16
         internal val TFLITE_MAGIC = byteArrayOf('T'.code.toByte(), 'F'.code.toByte(), 'L'.code.toByte(), '3'.code.toByte())
         internal val GGUF_MAGIC = byteArrayOf('G'.code.toByte(), 'G'.code.toByte(), 'U'.code.toByte(), 'F'.code.toByte())
+
+        fun isChatCapableFormat(format: ModelFormat): Boolean {
+            return format == ModelFormat.TASK_ZIP
+        }
+
+        fun isChatCapableFormat(fileNameOrUri: String): Boolean {
+            val lower = fileNameOrUri.lowercase(Locale.ROOT)
+            return lower.endsWith(".task") || lower.endsWith(".litertlm")
+        }
 
         internal fun detectModelFormat(header: ByteArray): ModelFormat? {
             if (header.size >= 8 &&

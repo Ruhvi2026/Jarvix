@@ -63,13 +63,14 @@ class JarvixContainer(appContext: Context) {
         )
     }
     val appResolver: PackageManagerAppResolver = PackageManagerAppResolver(appContext)
-    val accessibilityAdapter: AccessibilityDeviceAdapter = AccessibilityDeviceAdapter()
-    val shizukuAdapter: ShizukuDeviceAdapter = ShizukuDeviceAdapter()
+    val accessibilityAdapter: AccessibilityDeviceAdapter? = EditionExecutionFactory.accessibilityAdapterOrNull()
+    val shizukuAdapter: ShizukuDeviceAdapter? = EditionExecutionFactory.shizukuAdapterOrNull()
     val mobileRunAdapter: MobileRunBridgeAdapter = MobileRunBridgeAdapter()
-    val executionRouter: ExecutionRouter = ExecutionRouter(
-        accessibilityAdapter = accessibilityAdapter,
-        shizukuAdapter = shizukuAdapter,
-        mobileRunBridgeAdapter = mobileRunAdapter
+    val executionRouter: ExecutionRouter = EditionExecutionFactory.createExecutionRouter(
+        appContext,
+        accessibilityAdapter,
+        shizukuAdapter,
+        mobileRunAdapter
     )
     val systemToolsAdapter: SystemToolsAdapter = SystemToolsAdapter(appContext)
     val communicationToolsAdapter: CommunicationToolsAdapter = CommunicationToolsAdapter(appContext)
@@ -92,7 +93,7 @@ class JarvixContainer(appContext: Context) {
         earconPlayer.release()
         ttsManager.release()
         callStateMonitor.stop()
-        shizukuAdapter.unregisterLifecycleListeners()
+        shizukuAdapter?.unregisterLifecycleListeners()
         providerManager.getLlmProviders()
             .filterIsInstance<LocalOnDeviceLlmProvider>()
             .forEach { it.close() }

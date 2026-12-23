@@ -27,6 +27,20 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    flavorDimensions += "edition"
+    productFlavors {
+        create("standard") {
+            dimension = "edition"
+            buildConfigField("Boolean", "IS_POWER_EDITION", "false")
+        }
+        create("power") {
+            dimension = "edition"
+            applicationIdSuffix = ".power"
+            versionNameSuffix = "-power"
+            buildConfigField("Boolean", "IS_POWER_EDITION", "true")
+        }
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
