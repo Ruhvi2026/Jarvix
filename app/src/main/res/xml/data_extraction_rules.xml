@@ -6,6 +6,7 @@
         <exclude domain="database" path="jarvix_memory_database-shm" />
         <exclude domain="sharedpref" path="jarvix_prefs.xml" />
         <exclude domain="file" path="datastore/system_memory.preferences_pb" />
+        <exclude domain="file" path="datastore/jarvix_secrets.preferences_pb" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="database" path="jarvix_memory_database" />
@@ -13,5 +14,6 @@
         <exclude domain="database" path="jarvix_memory_database-shm" />
         <exclude domain="sharedpref" path="jarvix_prefs.xml" />
         <exclude domain="file" path="datastore/system_memory.preferences_pb" />
+        <exclude domain="file" path="datastore/jarvix_secrets.preferences_pb" />
     </device-transfer>
 </data-extraction-rules>

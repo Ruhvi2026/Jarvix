@@ -2,11 +2,13 @@ package com.example.jarvix.device.tools
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
+import android.telecom.PhoneAccount
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
@@ -279,10 +281,19 @@ class CommunicationToolsAdapter(private val context: Context) {
             } ?: return null
 
             val accounts = telecomMgr.callCapablePhoneAccounts
-            accounts.firstOrNull { handle ->
+            val simAccounts = accounts.filter { handle ->
+                try {
+                    val account = telecomMgr.getPhoneAccount(handle)
+                    account != null && (account.capabilities and PhoneAccount.CAPABILITY_SIM_SUBSCRIPTION) != 0
+                } catch (_: Exception) {
+                    true
+                }
+            }.ifEmpty { accounts }
+
+            simAccounts.firstOrNull { handle ->
                 handle.id.contains(matchedSub.subscriptionId.toString()) ||
                     handle.id.contains(matchedSub.iccId.orEmpty().takeLast(6))
-            } ?: accounts.getOrNull(matchedSub.simSlotIndex)
+            } ?: simAccounts.getOrNull(matchedSub.simSlotIndex)
         } catch (_: Exception) {
             null
         }
@@ -304,12 +315,22 @@ class CommunicationToolsAdapter(private val context: Context) {
                 @Suppress("DEPRECATION")
                 val smsManager = context.getSystemService(SmsManager::class.java) ?: SmsManager.getDefault()
                 val parts = smsManager.divideMessage(message)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                val sentIntent = PendingIntent.getBroadcast(
+                    context,
+                    0,
+                    Intent("com.example.jarvix.SMS_SENT").setPackage(context.packageName),
+                    flags
+                )
                 if (parts.size > 1) {
-                    smsManager.sendMultipartTextMessage(cleanNumber, null, parts, null, null)
+                    val sentIntents = ArrayList<PendingIntent>(parts.size).apply {
+                        repeat(parts.size) { add(sentIntent) }
+                    }
+                    smsManager.sendMultipartTextMessage(cleanNumber, null, parts, sentIntents, null)
                 } else {
-                    smsManager.sendTextMessage(cleanNumber, null, message, null, null)
+                    smsManager.sendTextMessage(cleanNumber, null, message, sentIntent, null)
                 }
-                ActionResult(ExecutionState.COMPLETED) to "SMS sent to ${match.displayName}."
+                ActionResult(ExecutionState.COMPLETED) to "SMS queued for ${match.displayName}."
             } else {
                 val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$cleanNumber")).apply {
                     putExtra("sms_body", message)

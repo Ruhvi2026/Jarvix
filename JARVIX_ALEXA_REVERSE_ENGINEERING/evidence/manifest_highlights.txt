@@ -1,0 +1,204 @@
+=== APPLICATION META-DATA ===
+  expo.modules.updates.EXPO_UPDATE_URL = @0x7f140636
+  expo.modules.updates.EXPO_RUNTIME_VERSION = @0x7f140635
+  expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY = @0x7f140637
+  expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH = ON_ERROR_RECOVERY
+  expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS = 0
+  io.branch.sdk.BranchKey = key_live_pqDTgw15mHX0sMOECjd3YamnCyniKFot
+  io.branch.sdk.BranchKey.test = key_test_oqxVdB5ZhQ61tKQFznzAXfnpzFfjLDdL
+  io.branch.sdk.TestMode = false
+  com.here.android.maps.appid = gp3nkhEL3Kyly4niP0yj
+  com.here.android.maps.apptoken = K2VkWABN_aH0Wsy4LMpZmQ
+  com.here.android.maps.license.key = FYQ/OyaLyMk3rNmJOuXgdB5SbhpgU5p0/vxH56/FPAhD0aCV60m7s2moS3UN/JIc0TN+qdYhBCw06oZOL+/XcCwMZUNDQWemxeirwle2aU2m3Vfoc2vINd2Q6vdHUjO80LfCXdbLAJ6ovh7AxKYbhvyi3hTq0jd1X9m2Kw6sH7GzjmJKCCi/arptkFyROaxrSSAar2l1KTkxzqa/q48VjAhZYGdnp9VCSrBbpMBuEIYC4V6KLk7HHn1NULFt80WySICsiazOis/T+8xBfdz/4MFIQUxnPj1ZLPdszHVRzMBA6J96nDzTK9CZIky7opPdC/6h2M//5eCAOoZ1N2raTTx9AxFXuCicnSAlO+Q+dqZmtDBh5lrpzCSpJcfpGA6vhDJy/Kbcxtivvt55IMYmiRksFZ4380O+QA8tI/O9i5Qca4hfOphzRT8cXV3Ak+KzjKkbYacRMVptI1WYpuRrhkpzHdZ19WTQV+ApIjCAk6rUVSM9kCGmzPBH9EHtbnUQnX8JUpdUSSViuCk5vccyGQiYRazhanxXJOOWoRAZ51YH9L5WYnmWKiihuXV02grodM3JDeZDF1C1/0NW8JE9gKvn6er/eltMORyaLPNsr5hN1Ml3f8VV3kr1wh3VMSV01MrZMmRNWJ/dxR3Q0uCZTyDRiblfF4aIeglzp4i8AeE=
+  amazon_3d_icon = icon_doppler:icon_doppler.scene
+  MAPIsolateApplication = true
+  MAPEnvironment = @0x7f140004
+  App_Device_Type_For_Central_Device_Type_A1MPSLFC7L5AFK = A2TF17PFR55MTB
+  MAPDeviceType = A2TF17PFR55MTB
+  com.google.mlkit.vision.DEPENDENCIES = barcode
+  com.bugsnag.android.API_KEY = 23453493ba50cc7c9aaedc9800c180da
+  com.bugsnag.android.DETECT_NDK_CRASHES = true
+  com.here.sdk.access_key_id = 7jl5Phuq6ENKbP33dExKzw
+  com.here.sdk.access_key_secret = s3Lwgzl7v13SXqZCbe0F6e15xIQYn9-Y0Cg8gTFLh8_tZwQzXZlzQTXf-TIuMa8ymNGNe_W6X35xXrdib4FXoQ
+  communications-toggle = true
+  setup_notification_icon = @0x7f0800b2
+  com.amazon.leaderselection.registration = @0x7f130227
+  com.google.android.gms.version = @0x7f0c0040
+  org.unimodules.core.AppLoader#react-native-headless = expo.modules.adapters.react.apploader.RNHeadlessAppLoader
+  com.facebook.soloader.enabled = true
+  com.android.vending.splits.required = true
+  com.android.stamp.source = https://play.google.com/store
+  com.android.stamp.type = STAMP_TYPE_DISTRIBUTION_APK
+  com.android.vending.splits = @0x7f170016
+  com.android.vending.derived.apk.id = 2
+
+=== DEEP LINKS (DATA IN INTENT FILTERS) ===
+  [activity] com.amazon.dee.app.ui.main.DeeplinkActivity | actions=['android.intent.action.VIEW'] | data=[{'scheme': 'https', 'host': 'alexa.app.link'}, {'scheme': 'https', 'host': 'alexa-alternate.app.link'}]
+  [activity] com.amazon.dee.app.ui.main.DeeplinkActivity | actions=['android.intent.action.VIEW'] | data=[{'scheme': 'alexa-branch', 'host': 'open'}]
+  [activity] com.amazon.dee.app.ui.main.DeeplinkActivity | actions=['android.intent.action.VIEW'] | data=[{'scheme': 'http'}, {'scheme': 'https'}, {'host': 'echo.amazon.com'}, {'host': 'alexa.amazon.com'}, {'host': 'layla.amazon.com'}, {'host': 'pitangui.amazon.com'}, {'host': 'alexa.amazon.co.uk'}, {'host': 'pico.amazon.co.uk'}, {'host': 'seamus.amazon.co.uk'}, {'host': 'layla.amazon.co.uk'}, {'host': 'alexa.amazon.de'}, {'host': 'brodie.amazon.de'}, {'host': 'seamus.amazon.de'}, {'host': 'layla.amazon.de'}, {'host': 'alexa.amazon.in'}, {'host': 'alexa.amazon.fr'}, {'host': 'alexa.amazon.it'}, {'host': 'alexa.amazon.nl'}, {'host': 'alexa.amazon.ca'}, {'host': 'alexa.amazon.com.mx'}, {'host': 'alexa.amazon.com.br'}, {'host': 'alexa.amazon.co.jp'}, {'host': 'alexa.amazon.com.au'}, {'host': 'alexa.amazon.es'}, {'pathPattern': '/'}, {'pathPattern': '/spa.*'}, {'pathPattern': '/api/skill/link/.*'}, {'pathPattern': '/routines/shared/.*'}, {'pathPattern': '/routines/featured/.*'}, {'pathPattern': '/automotive/login.*'}, {'pathPattern': '/gp/r.html'}]
+  [activity] com.amazon.dee.app.ui.main.DeeplinkActivity | actions=['android.intent.action.VIEW', 'com.amazon.alexa.action.QUICK_ACTIONS_WIDGET', 'com.amazon.alexa.action.SHORTCUT_ACTION'] | data=[{'scheme': 'http'}, {'scheme': 'https'}, {'host': 'echo.amazon.com'}, {'host': 'alexa.amazon.com'}, {'host': 'projectdee-ui-pre-prod.aka.amazon.com'}, {'host': 'projectdee-ui-pre-prod.integ.amazon.com'}, {'host': 'projectdee-ui-gamma.aka.amazon.com'}, {'host': 'projectdee-ui-gamma.integ.amazon.com'}, {'host': 'projectdee-ui.aka.amazon.com'}, {'host': 'projectdee-ui.integ.amazon.com'}, {'host': 'projectdee-ui-dev.aka.amazon.com'}, {'host': 'projectdee-ui-dev.integ.amazon.com'}, {'host': 'projectdee-ui-uk-gamma.aka.amazon.com'}, {'host': 'projectdee-ui-de-gamma.aka.amazon.com'}, {'host': 'projectdee-ui-pico-gamma.aka.amazon.com'}, {'host': 'projectdee-ui-brodie-gamma.aka.amazon.com'}, {'host': 'projectdee-ui-eu.integ.amazon.com'}, {'host': 'projectdee-ui-pico-beta.aka.amazon.com'}, {'host': 'projectdee-ui-brodie-beta.aka.amazon.com'}, {'host': 'projectdee-ui-gb.aka.amazon.com'}, {'host': 'projectdee-ui-de.aka.amazon.com'}, {'host': 'layla.amazon.com'}, {'host': 'pitangui.amazon.com'}, {'host': 'alexa.amazon.co.uk'}, {'host': 'pico.amazon.co.uk'}, {'host': 'seamus.amazon.co.uk'}, {'host': 'layla.amazon.co.uk'}, {'host': 'alexa.amazon.de'}, {'host': 'brodie.amazon.de'}, {'host': 'seamus.amazon.de'}, {'host': 'layla.amazon.de'}, {'host': 'alexa.amazon.in'}, {'host': 'alexa.amazon.fr'}, {'host': 'alexa.amazon.it'}, {'host': 'alexa.amazon.nl'}, {'host': 'alexa.amazon.ca'}, {'host': 'alexa.amazon.com.mx'}, {'host': 'alexa.amazon.com.br'}, {'host': 'alexa.amazon.co.jp'}, {'host': 'alexa.amazon.com.au'}, {'host': 'alexa.amazon.es'}, {'pathPattern': '/'}, {'pathPattern': '/spa.*'}, {'pathPattern': '/api/skill/link/.*'}, {'pathPattern': '/routines/shared/.*'}, {'pathPattern': '/routines/featured/.*'}, {'pathPattern': '/shopping/lists/share'}, {'pathPattern': '/settings.*'}, {'pathPattern': '/devices.*'}, {'pathPattern': '/alarms.*'}, {'pathPattern': '/announcements.*'}, {'pathPattern': '/calendars.*'}, {'pathPattern': '/help.*'}, {'pathPattern': '/lists.*'}, {'pathPattern': '/notes.*'}, {'pathPattern': '/music.*'}, {'pathPattern': '/emergency-assist.*'}, {'pathPattern': '/reminders.*'}, {'pathPattern': '/discover.*'}, {'pathPattern': '/discover/onboarding.*'}, {'pathPattern': '/timers.*'}, {'pathPattern': '/cooking-library.*'}, {'pathPattern': '/recipe.*'}, {'pathPattern': '/contacts.*'}, {'pathPattern': '/home/tour'}, {'pathPattern': '/home/cards'}, {'pathPattern': '/home-manager.*'}, {'pathPattern': '/family'}, {'pathPattern': '/family/tasks'}, {'pathPattern': '/energy'}, {'pathPattern': '/energy/onboarding'}, {'pathPattern': '/profile'}, {'pathPattern': '/new'}, {'pathPattern': '/shopping.*'}, {'pathPattern': '/chat.*'}, {'pathPattern': '/routines'}, {'pathPattern': '/privacy/thirdparty.*'}, {'pathPattern': '/follow.*'}, {'pathPattern': '/new-capabilities.*'}, {'pathPattern': '/product-details.*'}, {'pathPattern': '/join-profile.*'}, {'pathPattern': '/calling.*'}, {'pathPattern': '/email-and-calendar.*'}, {'pathPattern': '/share-with-alexa.*'}, {'pathPattern': '/text-with-alexa.*'}, {'pathPattern': '/contact-import.*'}, {'pathPattern': '/top-connections.*'}, {'pathPattern': '/voice-enrollment/egress.*'}, {'pathPattern': '/voice-purchasing/oobe-view.*'}, {'pathPattern': '/alexa-plus/store.*'}, {'pathPattern': '/transit.*'}, {'pathPattern': '/alarms-timers.*'}, {'pathPattern': '/alexa-privacy-dashboard.*'}, {'pathPattern': '/calendar.*'}, {'pathPattern': '/communication.*'}, {'pathPattern': '/devices-channel.*'}, {'pathPattern': '/elements-calling.*'}, {'pathPattern': '/elements-hho-settings.*'}, {'pathPattern': '/find-my.*'}, {'pathPattern': '/locations.*'}, {'pathPattern': '/reminders-alarms-timers.*'}, {'pathPattern': '/setting/.*'}, {'pathPattern': '/voice'}, {'pathPattern': '/gp/r.html'}, {'pathPattern': '/alexa-conversations.*'}, {'pathPattern': '/alexa-conversations/new.*'}, {'pathPattern': '/alexa-conversations/view.*'}, {'pathPattern': '/conversation/.*'}]
+  [activity] com.amazon.deecomms.sharing.ShareSheetActivity | actions=['android.intent.action.SEND'] | data=[{'mimeType': 'text/plain'}, {'mimeType': 'image/*'}, {'mimeType': 'application/*'}]
+  [activity] com.amazon.alexa.sharing.activity.ShareSheetActivity | actions=['android.intent.action.VIEW'] | data=[{'scheme': 'alexa', 'host': 'social', 'path': '/share/external'}]
+  [activity] com.amazon.alexa.voice.handsfree.features.AskAlexaShareSheetActivity | actions=['android.intent.action.PROCESS_TEXT'] | data=[{'mimeType': 'text/plain'}]
+  [activity] com.amazon.alexa.handsfree.settings.handsfreesettings.AlexaSettingsLauncherActivity | actions=['android.intent.action.VIEW'] | data=[{'scheme': 'alexa', 'host': 'handsfree', 'path': '/settings'}]
+  [activity] com.amazon.identity.auth.device.customtabs.CustomTabProxyActivity | actions=['android.intent.action.VIEW'] | data=[{'scheme': 'com.amazon.mobile.identity.verification', 'host': 'amazon.com', 'pathPrefix': '/CloseInAppBrowser'}]
+  [activity] com.amazon.alexa.sendtoapp.notification.SendToAppNotificationsActivity | actions=['com.amazon.intent.action.SEND_TO_APP_NOTIFICATIONS_CREATE_ACTION'] | data=[{'scheme': 'content'}]
+  [activity] com.amazon.alexa.sendtoapp.notification.SendToAppNotificationsActivity | actions=['com.amazon.intent.action.SEND_TO_APP_NOTIFICATIONS_DELETE_ACTION'] | data=[{'scheme': 'content'}]
+  [activity-alias] com.amazon.dee.webapp.activity.AlexaWebAppActivity | actions=['com.amazon.intent.action.VKICK'] | data=[{'mimeType': 'text/plain'}]
+  [activity-alias] com.amazon.dee.app.UbiquityLinks | actions=['android.intent.action.VIEW'] | data=[{'scheme': 'https'}, {'host': 'alexa-skills.amazon.com'}, {'host': 'alexa-skills.amazon.ca'}, {'host': 'alexa-skills.amazon.com.mx'}, {'host': 'alexa-skills.amazon.com.br'}, {'host': 'alexa-skills.amazon.co.uk'}, {'host': 'alexa-skills.amazon.de'}, {'host': 'alexa-skills.amazon.fr'}, {'host': 'alexa-skills.amazon.it'}, {'host': 'alexa-skills.amazon.es'}, {'host': 'alexa-skills.amazon.in'}, {'host': 'alexa-skills.amazon.co.jp'}, {'host': 'alexa-skills.amazon.com.au'}, {'pathPattern': '/apis/custom/skills/.*'}, {'pathPattern': '/apis/kitchen/.*'}]
+  [activity-alias] com.amazon.dee.app.icon_alias.AlexaPlusIconAlias | actions=['com.amazon.intent.action.VKICK'] | data=[{'mimeType': 'text/plain'}]
+  [activity-alias] com.amazon.dee.app.icon_alias.AlexaPlusIconAlias | actions=['com.amazon.dee.ENDPOINT'] | data=[{'mimeType': 'text/plain'}]
+  [activity-alias] com.amazon.dee.app.icon_alias.CloneClassicIconAlias | actions=['com.amazon.intent.action.VKICK'] | data=[{'mimeType': 'text/plain'}]
+  [activity-alias] com.amazon.dee.app.icon_alias.CloneClassicIconAlias | actions=['com.amazon.dee.ENDPOINT'] | data=[{'mimeType': 'text/plain'}]
+  [activity-alias] com.amazon.dee.app.icon_alias.ClassicIconAlias | actions=['com.amazon.intent.action.VKICK'] | data=[{'mimeType': 'text/plain'}]
+  [activity-alias] com.amazon.dee.app.icon_alias.ClassicIconAlias | actions=['com.amazon.dee.ENDPOINT'] | data=[{'mimeType': 'text/plain'}]
+
+=== CUSTOM PERMISSIONS ===
+  amazon.permission.ALEXA_LISTEN | prot=0x00000003
+  com.amazon.deecomms.permission | prot=0x00000002
+  com.amazon.comms.calling.readAccess | prot=0x00000003
+  amazon.speech.permission.SEND_ALEXA_DIRECTIVE | prot=0x00000003
+  com.amazon.dee.app.permission.RECEIVE_CARD_DATA_CHANGED | prot=0x00000002
+  com.amazon.rtcsc.permission.RTCSC | prot=0x00000002
+  com.amazon.alexa.alertsca.events.AlertEvent | prot=None
+  com.amazon.alexa.accessory.notificationpublisher.notificationlistener | prot=0x00000002
+  com.amazon.alexa.externalnotifications.directivelistener | prot=0x00000002
+  com.amazon.alexa.seamlessswitching.capability.agent.directivereceiver | prot=0x00000002
+  com.amazon.rtvi.permission.BIND_CAPTURE_CONTROLLER | prot=0x00000002
+  com.amazon.alexa.voice.handsfree.SETUP_PERMISSION | prot=0x00000002
+  com.amazon.alexa.voice.handsfree.ACCESS_BENEFITS_ENTITLEMENT | prot=0x00000002
+  com.amazon.alexa.externalmediaplayer.permission.WAKE_UP | prot=0x00000002
+  com.amazon.alexa.audio.permission.AUDIO_PROVIDER_MANAGER | prot=0x00000002
+  com.amazon.alexa.voicechat.permission.READ_VOICE_CHAT_STATE | prot=0x00000002
+  com.amazon.alexa.handsfree.voiceappreporter.READ_PERMISSION | prot=0x00000002
+  com.amazon.alexa.handsfree.latencyreporter.LATENCY_PERMISSION | prot=0x00000002
+  com.amazon.identity.permission.CAN_CALL_MAP_INFORMATION_PROVIDER | prot=0x00000003
+  com.amazon.identity.auth.device.perm.AUTH_SDK | prot=0x00000003
+  com.amazon.dcp.sso.permission.account.changed | prot=0x00000003
+  com.amazon.dcp.sso.permission.AmazonAccountPropertyService.property.changed | prot=0x00000003
+  com.amazon.whisperjoin.deviceprovisioningservice.AllowListPolicyUpdatePermission | prot=0x00000002
+  com.amazon.whisperjoin.deviceprovisioningservice.ArcusUpdatePermission | prot=0x00000002
+  com.amazon.whisperjoin.setup.ble.PERMISSION | prot=0x00000002
+  com.amazon.whisperjoin.deviceprovisioningservice.FFSServiceActionPermission | prot=0x00000002
+  com.amazon.whisperjoin.provisioner.zigbee.CREDENTIALS_SYNC_PERMISSION | prot=0x00000002
+  com.amazon.identity.permission.CALL_AMAZON_DEVICE_INFORMATION_PROVIDER | prot=0x00000003
+  com.amazon.appmanager.preload.permission.READ_PRELOAD_DEVICE_INFO_PROVIDER | prot=0x00000003
+  com.amazon.alexa.accessory.ACCESSORY_BROADCAST_PERMISSION | prot=0x00000002
+  com.amazon.alexa.extensions.permission.SKILL | prot=0x00000012
+  com.amazon.alexa.extensions.permission.EXTENSION | prot=0x00000012
+  com.amazon.dee.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION | prot=0x00000002
+  com.amazon.alexa.feature.permission.WRITE | prot=0x00000002
+  com.amazon.alexa.feature.permission.READ | prot=0x00000002
+
+=== QUERIES ===
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'android.intent.action.VIEW'}}, {'tag': 'category', 'attrs': {'name': 'android.intent.category.BROWSABLE'}}, {'tag': 'data', 'attrs': {'scheme': 'http'}}]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'android.intent.action.VIEW'}}, {'tag': 'category', 'attrs': {'name': 'android.intent.category.BROWSABLE'}}, {'tag': 'data', 'attrs': {'scheme': 'https'}}]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'android.media.action.IMAGE_CAPTURE'}}]
+  package {'name': 'com.amazon.alexa.multimodal.gemini'} children=[]
+  package {'name': 'com.google.android.gms'} children=[]
+  package {'name': 'com.sony.songpal.mdr'} children=[]
+  package {'name': 'jp.co.audiotechnica.connect'} children=[]
+  package {'name': 'com.bose.monet'} children=[]
+  package {'name': 'com.bose.bosemusic'} children=[]
+  package {'name': 'com.oceanwing.soundcore'} children=[]
+  package {'name': 'jbl.stc.com'} children=[]
+  package {'name': 'com.harman.hkheadphone'} children=[]
+  package {'name': 'com.ihome.ama'} children=[]
+  package {'name': 'com.sennheiser.control'} children=[]
+  package {'name': 'com.eposaudio.eposconnect'} children=[]
+  package {'name': 'com.cchip.cchipamaota'} children=[]
+  package {'name': 'com.mynextbase.connect'} children=[]
+  package {'name': 'com.panasonic.audioconnect'} children=[]
+  package {'name': 'com.panasonic.technicsaudioconnect'} children=[]
+  package {'name': 'com.bang_olufsen.OneApp'} children=[]
+  package {'name': 'com.sugrsugr.ivyapp.sugrsmartivy'} children=[]
+  package {'name': 'com.jaybirdsport.audio'} children=[]
+  package {'name': 'com.jabra.moments'} children=[]
+  package {'name': 'com.hualai.WyzeCam'} children=[]
+  package {'name': 'com.beyerdynamic.android'} children=[]
+  package {'name': 'com.cedarelectronics.smartsight'} children=[]
+  package {'name': 'com.iveco.easyway'} children=[]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'android.intent.action.MAIN'}}, {'tag': 'category', 'attrs': {'name': 'android.intent.category.LAUNCHER'}}]
+  package {'name': 'com.facebook.orca'} children=[]
+  package {'name': 'com.discord'} children=[]
+  package {'name': 'com.samsung.android.messaging'} children=[]
+  package {'name': 'com.Slack'} children=[]
+  package {'name': 'com.whatsapp'} children=[]
+  package {'name': 'com.verizon.messaging.vzmsgs'} children=[]
+  package {'name': 'com.nest.android'} children=[]
+  package {'name': 'com.ringapp'} children=[]
+  package {'name': 'com.amazon.mShop.android.shopping'} children=[]
+  package {'name': 'com.dd.doordash'} children=[]
+  package {'name': 'com.instacart.client'} children=[]
+  package {'name': 'com.grubhub.android'} children=[]
+  package {'name': 'com.ubercab.eats'} children=[]
+  package {'name': 'com.google.android.gm'} children=[]
+  package {'name': 'com.microsoft.office.outlook'} children=[]
+  package {'name': 'com.amazon.chime'} children=[]
+  package {'name': 'com.microsoft.teams'} children=[]
+  package {'name': 'us.zoom.videomeetings'} children=[]
+  package {'name': 'me.lyft.android'} children=[]
+  package {'name': 'com.ubercab'} children=[]
+  package {'name': 'com.united.mobile.android'} children=[]
+  package {'name': 'com.delta.mobile.android'} children=[]
+  package {'name': 'com.southwestairlines.mobile'} children=[]
+  package {'name': 'com.infonow.bofa'} children=[]
+  package {'name': 'com.konylabs.capitalone'} children=[]
+  package {'name': 'com.squareup.cash'} children=[]
+  package {'name': 'com.venmo'} children=[]
+  package {'name': 'com.google.android.apps.maps'} children=[]
+  package {'name': 'com.waze'} children=[]
+  package {'name': 'com.magiear.handsfree.assistant'} children=[]
+  package {'name': 'com.quicinc.voice.activation'} children=[]
+  package {'name': 'com.motorola.motoalexa'} children=[]
+  package {'name': 'com.amazon.tablet.voiceassistant'} children=[]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'com.amazon.rtvi.capture.interfaces.ICaptureSourceConsumer'}}]
+  package {'name': 'com.spotify.music'} children=[]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'android.media.browse.MediaBrowserService'}}]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'com.amazon.identity.action.CROSS_APP_CONTEXT_PROVIDER'}}]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'com.amazon.identity.action.BOOTSTRAP_SSO'}}]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'com.amazon.dcp.sso.action.session.users.changed'}}]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'android.support.customtabs.action.CustomTabsService'}}]
+  package {'name': 'com.google.android.gms.tflite_dynamite'} children=[]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'org.chromium.intent.action.PAY'}}]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'org.chromium.intent.action.IS_READY_TO_PAY'}}]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'org.chromium.intent.action.UPDATE_PAYMENT_DETAILS'}}]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'androidx.camera.extensions.action.VENDOR_ACTION'}}]
+  package {'name': 'com.amazon.appmanager'} children=[]
+  intent {} children=[{'tag': 'action', 'attrs': {'name': 'android.intent.action.OPEN_DOCUMENT_TREE'}}]
+
+=== PROVIDERS ===
+  com.amazon.tarazed.init.TarazedInitProvider | auth=com.amazon.dee.app.init.TarazedInitProvider | exp=false | perm=
+  com.amazon.deecomms.common.util.provider.GenericFileProvider | auth=@0x7f1406f7 | exp=false | perm=
+  com.amazon.deecomms.contacts.database.provider.ContactsProvider | auth=@0x7f14046f | exp=false | perm=
+  com.amazon.deecomms.calling.controller.CallingContentProvider | auth=@0x7f140363 | exp=true | perm=
+  com.amazon.deecomms.messaging.provider.MessagingContentProvider | auth=@0x7f1409fd | exp=false | perm=
+  com.amazon.alexa.redesign.provider.ForYouContentProvider | auth=com.amazon.dee.app.alexa.redesign.foryou | exp=false | perm=
+  com.amazon.alexa.sharing.media.picker.GenericFileProvider | auth=com.amazon.dee.app.sharing.media.picker | exp=false | perm=
+  com.amazon.alexa.voice.ra.UserProfileContentProvider | auth=com.amazon.dee.app.alexa.ra | exp=false | perm=
+  com.amazon.alexa.benefits.storage.PersistentBenefitsContentProvider | auth=@0x7f1402fb | exp=false | perm=
+  com.amazon.alexa.ra.settings.ConversationsSettingsProvider | auth=com.amazon.dee.app.ra.settings | exp=false | perm=
+  com.amazon.alexa.hho.imagepicker.HhoFileProvider | auth=com.amazon.dee.app.hho.imagepicker.fileprovider | exp=false | perm=
+  com.amazon.alexa.voice.handsfree.features.UvrEnrollmentStatusProvider | auth=@0x7f140e39 | exp=false | perm=
+  com.amazon.alexa.voice.handsfree.settings.providers.BenefitsEntitlementProvider | auth=@0x7f1402fa | exp=true | perm=com.amazon.alexa.voice.handsfree.ACCESS_BENEFITS_ENTITLEMENT
+  com.amazon.alexa.wakeword.speakerverification.profile.SpeakerVerificationProfileProvider | auth=@0x7f140d81 | exp=false | perm=
+  com.amazon.alexa.wakeword.speakerverification.model.SpeakerVerificationModelContentProvider | auth=@0x7f140d80 | exp=false | perm=
+  com.amazon.alexa.api.compat.migration.sdk.SdkSelectionProvider | auth=com.amazon.dee.app.sdk.selection | exp=false | perm=
+  com.amazon.alexa.client.alexaservice.voicechat.VoiceChatContentProvider | auth=com.amazon.dee.app.voicechat.provider | exp=true | perm=com.amazon.alexa.voicechat.permission.READ_VOICE_CHAT_STATE
+  com.amazon.alexa.wakeword.pryon.WakeWordModelContentProvider | auth=com.amazon.dee.app.pryon.wakeword.model | exp=false | perm=
+  com.amazon.alexa.handsfree.voiceappreporter.VoiceAppEventContentProvider | auth=@0x7f140e94 | exp=true | perm=
+  com.amazon.identity.auth.device.api.CrossAppContextProvider | auth=com.amazon.identity.auth.device.CrossAppContextProvider.com.amazon.dee.app | exp=true | perm=
+  com.amazon.alexa.mobilytics.lifecycle.LifecycleSpy | auth=com.amazon.dee.app.mobilytics.lifecycle | exp=false | perm=
+  com.amazon.alexa.feature.provider.TriggerContentProvider | auth=com.amazon.dee.app.alexa.feature.trigger | exp=false | perm=
+  com.amazon.alexa.auto.navigation.PreferredNavigationAppSettingContentProvider | auth=@0x7f140b7a | exp=false | perm=
+  com.amazon.alexa.ra.core.data.utils.RaFileProvider | auth=com.amazon.dee.app.ra.fileprovider | exp=false | perm=
+  androidx.startup.InitializationProvider | auth=com.amazon.dee.app.androidx-startup | exp=false | perm=
+  com.google.mlkit.common.internal.MlKitInitProvider | auth=com.amazon.dee.app.mlkitinitprovider | exp=false | perm=
+  com.google.firebase.provider.FirebaseInitProvider | auth=com.amazon.dee.app.firebaseinitprovider | exp=false | perm=
+  com.ReactNativeBlobUtil.Utils.FileProvider | auth=com.amazon.dee.app.provider | exp=false | perm=
+  com.imagepicker.ImagePickerProvider | auth=com.amazon.dee.app.imagepickerprovider | exp=false | perm=
+  cl.json.RNShareFileProvider | auth=com.amazon.dee.app.rnshare.fileprovider | exp=false | perm=
+  com.reactnativecommunity.webview.RNCWebViewFileProvider | auth=com.amazon.dee.app.fileprovider | exp=false | perm=
+  com.bugsnag.android.performance.internal.startup.BugsnagPerformanceProvider | auth=com.amazon.dee.app.BugsnagPerformanceProvider | exp=false | perm=
+  com.amazon.alexa.feature.FeatureFlagContentProvider | auth=com.amazon.dee.app.alexa.feature | exp=false | perm=
+  expo.modules.filesystem.FileSystemFileProvider | auth=com.amazon.dee.app.FileSystemFileProvider | exp=false | perm=
