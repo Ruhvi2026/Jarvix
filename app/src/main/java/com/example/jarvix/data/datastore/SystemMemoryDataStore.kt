@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
+import com.example.jarvix.device.stt.WhisperSttProvider
 import java.io.IOException
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "system_memory")
@@ -57,6 +58,9 @@ class SystemMemoryDataStore(private val context: Context) {
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val BRIEF_MODE_ENABLED = booleanPreferencesKey("brief_mode_enabled")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val WHISPER_ENDPOINT_URL = stringPreferencesKey("whisper_endpoint_url")
+        val WHISPER_MODEL_NAME = stringPreferencesKey("whisper_model_name")
+        val MOBILERUN_BRIDGE_URL = stringPreferencesKey("mobilerun_bridge_url")
     }
 
     private val encryptedSecrets: EncryptedSecretsStore by lazy {
@@ -83,6 +87,11 @@ class SystemMemoryDataStore(private val context: Context) {
     val wakeWordEnabledFlow: Flow<Boolean> = safeData.map { it[WAKE_WORD_ENABLED] ?: false }
     val briefModeEnabledFlow: Flow<Boolean> = safeData.map { it[BRIEF_MODE_ENABLED] ?: false }
     val onboardingCompletedFlow: Flow<Boolean> = safeData.map { it[ONBOARDING_COMPLETED] ?: false }
+    val whisperEndpointUrlFlow: Flow<String> = safeData.map { it[WHISPER_ENDPOINT_URL] ?: WhisperSttProvider.DEFAULT_ENDPOINT_URL }
+    val whisperModelNameFlow: Flow<String> = safeData.map { it[WHISPER_MODEL_NAME] ?: WhisperSttProvider.DEFAULT_MODEL }
+    val whisperApiKeyFlow: Flow<String> = encryptedSecrets.whisperApiKeyFlow
+    val mobileRunBridgeUrlFlow: Flow<String> = safeData.map { it[MOBILERUN_BRIDGE_URL] ?: "" }
+    val mobileRunApiKeyFlow: Flow<String> = encryptedSecrets.mobileRunApiKeyFlow
 
     suspend fun migrateSecretsIfNeeded() {
         encryptedSecrets.migrateLegacyCloudApiKeyIfNeeded(this)
@@ -113,6 +122,11 @@ class SystemMemoryDataStore(private val context: Context) {
     suspend fun setWakeWordEnabled(enabled: Boolean) { context.dataStore.edit { it[WAKE_WORD_ENABLED] = enabled } }
     suspend fun setBriefModeEnabled(enabled: Boolean) { context.dataStore.edit { it[BRIEF_MODE_ENABLED] = enabled } }
     suspend fun setOnboardingCompleted(completed: Boolean) { context.dataStore.edit { it[ONBOARDING_COMPLETED] = completed } }
+    suspend fun setWhisperEndpointUrl(url: String) { context.dataStore.edit { it[WHISPER_ENDPOINT_URL] = url } }
+    suspend fun setWhisperModelName(modelName: String) { context.dataStore.edit { it[WHISPER_MODEL_NAME] = modelName } }
+    suspend fun setWhisperApiKey(key: String) { encryptedSecrets.setWhisperApiKey(key) }
+    suspend fun setMobileRunBridgeUrl(url: String) { context.dataStore.edit { it[MOBILERUN_BRIDGE_URL] = url } }
+    suspend fun setMobileRunApiKey(key: String) { encryptedSecrets.setMobileRunApiKey(key) }
 
     suspend fun wipeCredentialsAndSettings() {
         encryptedSecrets.clearAllSecrets()

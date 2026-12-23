@@ -460,4 +460,24 @@ class WhisperSttProviderTest {
         assertEquals("hi", fakeApiClient.lastLanguage)
         assertEquals("whisper-medium", fakeApiClient.lastModel)
     }
+
+    @Test
+    fun testDynamicConfigurationUpdatesAvailability() = runTest(testDispatcher) {
+        val defaultProvider = WhisperSttProvider(ioDispatcher = testDispatcher)
+        // Default constructor has OpenAI endpoint and blank API key -> unavailable
+        assertFalse(defaultProvider.isAvailable())
+
+        // Dynamically set API key -> available
+        defaultProvider.apiKey = "sk-dynamic-key"
+        assertTrue(defaultProvider.isAvailable())
+
+        // Dynamically change to local loopback URL with blank API key -> available
+        defaultProvider.endpointUrl = "http://127.0.0.1:8080/inference"
+        defaultProvider.apiKey = ""
+        assertTrue(defaultProvider.isAvailable())
+
+        // Dynamically change to blank endpoint URL -> unavailable
+        defaultProvider.endpointUrl = "   "
+        assertFalse(defaultProvider.isAvailable())
+    }
 }

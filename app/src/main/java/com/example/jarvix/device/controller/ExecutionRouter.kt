@@ -2,7 +2,6 @@ package com.example.jarvix.device.controller
 
 import android.os.Build
 import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
-import com.example.jarvix.device.adapter.AppiumRemoteAdapter
 import com.example.jarvix.device.adapter.MobileRunBridgeAdapter
 import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
 import com.example.jarvix.domain.DeviceController
@@ -62,7 +61,6 @@ class ExecutionRouter(
             is AccessibilityDeviceAdapter -> adapter.isServiceConnected()
             is ShizukuDeviceAdapter -> adapter.isShizukuAvailable()
             is MobileRunBridgeAdapter -> adapter.isConfigured()
-            is AppiumRemoteAdapter -> false
             else -> true
         }
     }

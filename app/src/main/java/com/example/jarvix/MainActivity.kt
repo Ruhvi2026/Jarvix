@@ -61,6 +61,7 @@ import com.example.jarvix.data.datastore.SearchEngine
 import com.example.jarvix.data.datastore.SystemMemoryDataStore
 import com.example.jarvix.data.repository.MemoryRepository
 import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
+import com.example.jarvix.device.adapter.MobileRunBridgeAdapter
 import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
 import com.example.jarvix.device.app.PackageManagerAppResolver
 import com.example.jarvix.device.audio.AssistantEarconPlayer
@@ -176,10 +177,12 @@ class MainActivity : ComponentActivity() {
                 val appResolver = remember { PackageManagerAppResolver(appContext) }
                 val accessibilityAdapter = remember { AccessibilityDeviceAdapter() }
                 val shizukuAdapter = remember { ShizukuDeviceAdapter() }
+                val mobileRunAdapter = remember { MobileRunBridgeAdapter() }
                 val executionRouter = remember {
                     ExecutionRouter(
                         accessibilityAdapter = accessibilityAdapter,
-                        shizukuAdapter = shizukuAdapter
+                        shizukuAdapter = shizukuAdapter,
+                        mobileRunBridgeAdapter = mobileRunAdapter
                     )
                 }
                 val systemToolsAdapter = remember { SystemToolsAdapter(appContext) }
@@ -263,6 +266,39 @@ class MainActivity : ComponentActivity() {
                                 apiKey = key.ifBlank { null }
                                 modelName = model
                             }
+                    }
+                }
+
+                LaunchedEffect(memoryRepository, providerManager) {
+                    val ds = memoryRepository.systemMemoryDataStore
+                    combine(
+                        ds.whisperEndpointUrlFlow,
+                        ds.whisperApiKeyFlow,
+                        ds.whisperModelNameFlow
+                    ) { url, key, model ->
+                        Triple(url, key, model)
+                    }.collect { (url, key, model) ->
+                        providerManager.getSttProviders()
+                            .filterIsInstance<WhisperSttProvider>()
+                            .firstOrNull()
+                            ?.apply {
+                                endpointUrl = url
+                                apiKey = key
+                                this.model = model
+                            }
+                    }
+                }
+
+                LaunchedEffect(memoryRepository, mobileRunAdapter) {
+                    val ds = memoryRepository.systemMemoryDataStore
+                    combine(
+                        ds.mobileRunBridgeUrlFlow,
+                        ds.mobileRunApiKeyFlow
+                    ) { url, key ->
+                        Pair(url, key)
+                    }.collect { (url, key) ->
+                        mobileRunAdapter.endpointUrl = url
+                        mobileRunAdapter.apiKey = key
                     }
                 }
 
@@ -1250,17 +1286,39 @@ fun SettingsScreen(
         hasSmsPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
     }
 
+    val whisperEndpointUrl by dataStore?.whisperEndpointUrlFlow?.collectAsState(initial = WhisperSttProvider.DEFAULT_ENDPOINT_URL) ?: remember { mutableStateOf(WhisperSttProvider.DEFAULT_ENDPOINT_URL) }
+    val whisperApiKey by dataStore?.whisperApiKeyFlow?.collectAsState(initial = "") ?: remember { mutableStateOf("") }
+    val whisperModelName by dataStore?.whisperModelNameFlow?.collectAsState(initial = WhisperSttProvider.DEFAULT_MODEL) ?: remember { mutableStateOf(WhisperSttProvider.DEFAULT_MODEL) }
+
     var editingUrl by remember { mutableStateOf(cloudApiUrl) }
     var editingKey by remember { mutableStateOf(cloudApiKey) }
     var hasEditedUrl by remember { mutableStateOf(false) }
     var hasEditedKey by remember { mutableStateOf(false) }
     var showApiKey by remember { mutableStateOf(false) }
 
+    var editingWhisperUrl by remember { mutableStateOf(whisperEndpointUrl) }
+    var editingWhisperKey by remember { mutableStateOf(whisperApiKey) }
+    var editingWhisperModel by remember { mutableStateOf(whisperModelName) }
+    var hasEditedWhisperUrl by remember { mutableStateOf(false) }
+    var hasEditedWhisperKey by remember { mutableStateOf(false) }
+    var hasEditedWhisperModel by remember { mutableStateOf(false) }
+    var showWhisperApiKey by remember { mutableStateOf(false) }
+    var whisperDebounceJob by remember { mutableStateOf<Job?>(null) }
+
     LaunchedEffect(cloudApiUrl) {
         if (!hasEditedUrl) editingUrl = cloudApiUrl
     }
     LaunchedEffect(cloudApiKey) {
         if (!hasEditedKey) editingKey = cloudApiKey
+    }
+    LaunchedEffect(whisperEndpointUrl) {
+        if (!hasEditedWhisperUrl) editingWhisperUrl = whisperEndpointUrl
+    }
+    LaunchedEffect(whisperApiKey) {
+        if (!hasEditedWhisperKey) editingWhisperKey = whisperApiKey
+    }
+    LaunchedEffect(whisperModelName) {
+        if (!hasEditedWhisperModel) editingWhisperModel = whisperModelName
     }
 
     var availableModels by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1289,6 +1347,17 @@ fun SettingsScreen(
                 endpointUrl = url
                 apiKey = key.ifBlank { null }
                 modelName = model
+            }
+    }
+
+    fun syncWhisperProviderLive(url: String, key: String, model: String) {
+        providerManager.getSttProviders()
+            .filterIsInstance<WhisperSttProvider>()
+            .firstOrNull()
+            ?.apply {
+                endpointUrl = url
+                apiKey = key
+                this.model = model
             }
     }
 
@@ -1540,6 +1609,105 @@ fun SettingsScreen(
                                 } else null
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // --- SECTION 1.5: Whisper STT Configuration ---
+        if (sttProviders.any { it is WhisperSttProvider }) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Whisper STT Configuration",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Configure custom endpoint, API key, and model for Whisper speech recognition",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        OutlinedTextField(
+                            value = editingWhisperUrl,
+                            onValueChange = {
+                                hasEditedWhisperUrl = true
+                                editingWhisperUrl = it
+                                syncWhisperProviderLive(it, editingWhisperKey, editingWhisperModel)
+                                whisperDebounceJob?.cancel()
+                                whisperDebounceJob = coroutineScope.launch {
+                                    delay(400L)
+                                    dataStore?.setWhisperEndpointUrl(it)
+                                    refreshDiagnostics()
+                                }
+                            },
+                            label = { Text("Endpoint URL") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                autoCorrectEnabled = false
+                            )
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = editingWhisperKey,
+                            onValueChange = {
+                                hasEditedWhisperKey = true
+                                editingWhisperKey = it
+                                syncWhisperProviderLive(editingWhisperUrl, it, editingWhisperModel)
+                                whisperDebounceJob?.cancel()
+                                whisperDebounceJob = coroutineScope.launch {
+                                    delay(400L)
+                                    dataStore?.setWhisperApiKey(it)
+                                    refreshDiagnostics()
+                                }
+                            },
+                            label = { Text("API Key (Optional for self-hosted)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false
+                            ),
+                            visualTransformation = if (showWhisperApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showWhisperApiKey = !showWhisperApiKey }) {
+                                    Icon(
+                                        imageVector = if (showWhisperApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (showWhisperApiKey) "Hide API Key" else "Show API Key"
+                                    )
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = editingWhisperModel,
+                            onValueChange = {
+                                hasEditedWhisperModel = true
+                                editingWhisperModel = it
+                                syncWhisperProviderLive(editingWhisperUrl, editingWhisperKey, it)
+                                whisperDebounceJob?.cancel()
+                                whisperDebounceJob = coroutineScope.launch {
+                                    delay(400L)
+                                    dataStore?.setWhisperModelName(it)
+                                    refreshDiagnostics()
+                                }
+                            },
+                            label = { Text("Model Name (e.g. whisper-1, base, large-v3)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
                     }
                 }
             }
