@@ -22,3 +22,8 @@ local.properties
 *.pem
 *.key
 *.keystore
+
+# User-specific IDE & temp files
+.idea/deploymentTargetSelector.xml
+New folder/
+

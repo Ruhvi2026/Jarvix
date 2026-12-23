@@ -12,8 +12,11 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.withContext
+import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import org.tensorflow.lite.Interpreter
+import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.channels.FileChannel
 import java.util.Locale
 
@@ -62,6 +65,9 @@ class LocalOnDeviceLlmProvider(
 
     @Volatile
     private var interpreter: Interpreter? = null
+
+    @Volatile
+    private var llmInference: LlmInference? = null
 
     @Volatile
     private var loadedUriString: String? = null
@@ -175,9 +181,81 @@ class LocalOnDeviceLlmProvider(
                 interpreter?.close()
             } catch (_: Throwable) {
             }
+            try {
+                llmInference?.close()
+            } catch (_: Throwable) {
+            }
             interpreter = null
+            llmInference = null
             loadedLargeFormat = null
             loadedUriString = null
+        }
+    }
+
+    /**
+     * Copies a SAF `content://` model URI into app-private storage (up to [MAX_MODEL_BYTES] = 10 GB)
+     * so MediaPipe [LlmInference] can open it via a direct filesystem path.
+     */
+    private fun materializeModelToLocalCache(ctx: Context, uri: Uri, extension: String): File? {
+        return try {
+            val cacheDir = File(ctx.filesDir, "local_models").apply { mkdirs() }
+            val targetName = "model_${uri.toString().hashCode().toUInt()}$extension"
+            val targetFile = File(cacheDir, targetName)
+            if (targetFile.exists() && targetFile.length() >= MIN_MODEL_BYTES) {
+                return targetFile
+            }
+            val pfd = ctx.contentResolver.openFileDescriptor(uri, "r") ?: return null
+            val expectedSize = pfd.use { it.statSize }
+            if (expectedSize > MAX_MODEL_BYTES) return null
+            if (expectedSize > 0L && cacheDir.usableSpace < expectedSize + 64L * 1024L * 1024L) {
+                return null
+            }
+            ctx.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(targetFile).use { output ->
+                    val buffer = ByteArray(1024 * 1024) // 1 MB stream buffer
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_MODEL_BYTES) {
+                            output.close()
+                            targetFile.delete()
+                            return null
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
+            } ?: return null
+            if (targetFile.length() >= MIN_MODEL_BYTES) targetFile else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun ensureGenAiInferenceLoaded(ctx: Context, uriStr: String): LlmInference? {
+        synchronized(interpreterLock) {
+            llmInference?.let { if (loadedUriString == uriStr) return it }
+        }
+        return try {
+            val uri = Uri.parse(uriStr)
+            val ext = if (uriStr.lowercase(Locale.ROOT).contains("litertlm")) ".litertlm" else ".task"
+            val modelFile = materializeModelToLocalCache(ctx, uri, ext) ?: return null
+            val options = LlmInference.LlmInferenceOptions.builder()
+                .setModelPath(modelFile.absolutePath)
+                .setMaxTokens(512)
+                .build()
+            val created = LlmInference.createFromOptions(ctx, options)
+            synchronized(interpreterLock) {
+                llmInference?.close()
+                llmInference = created
+                loadedUriString = uriStr
+                isModelReady = true
+            }
+            created
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -215,14 +293,37 @@ class LocalOnDeviceLlmProvider(
         }
 
         val formatted = formatPrompt(prompt, options)
+        val ctx = context
+        val uriStr = try {
+            dataStore?.localModelUriFlow?.firstOrNull()
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            null
+        }
+
+        // Try real on-device MediaPipe GenAI inference for .task / .litertlm / compatible models (up to 10 GB)
+        if (ctx != null && !uriStr.isNullOrBlank()) {
+            val genAiResult = withContext(Dispatchers.IO) {
+                val engine = ensureGenAiInferenceLoaded(ctx, uriStr) ?: return@withContext null
+                try {
+                    engine.generateResponse(formatted)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            if (!genAiResult.isNullOrBlank()) {
+                return genAiResult.trim()
+            }
+        }
+
         val (tensorCounts, largeFmt) = synchronized(interpreterLock) {
             (interpreter?.let { it.inputTensorCount to it.outputTensorCount }) to loadedLargeFormat
         }
         return when {
             tensorCounts != null ->
-                "[Local TFLite Validated] Model loaded (inputs=${tensorCounts.first}, outputs=${tensorCounts.second}, formattedChars=${formatted.length}). Conversational text generation requires a tokenizer-backed GenAI runtime (e.g., LiteRT-LM/MediaPipe) or a Cloud API key in Settings."
+                "[Local TFLite Validated] Model loaded (inputs=${tensorCounts.first}, outputs=${tensorCounts.second}, formattedChars=${formatted.length}). This file format requires a MediaPipe .task / .litertlm model (up to 10 GB) or a Cloud API key in Settings."
             largeFmt != null ->
-                "[Local $largeFmt Validated] Large model verified. Conversational inference requires attaching the corresponding native runtime (LiteRT-LM / llama.cpp) or a Cloud API key in Settings."
+                "[Local $largeFmt Validated] Large model verified (up to 10 GB limit). Use a MediaPipe .task / .litertlm bundle for on-device inference, or configure a Cloud API key in Settings."
             else ->
                 "[Local On-Device LLM Unavailable] No generative runtime weights loaded. Configure a Cloud API key in Settings for full conversational answers."
         }

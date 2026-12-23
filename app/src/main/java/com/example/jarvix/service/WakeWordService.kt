@@ -60,10 +60,15 @@ class WakeWordService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                isRunningInForeground = false
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_PAUSE -> {
+                if (!isRunningInForeground) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 manuallyPaused = !manuallyPaused
                 if (manuallyPaused) {
                     wakeEngine.pause()
@@ -75,10 +80,18 @@ class WakeWordService : Service() {
                 return START_STICKY
             }
             ACTION_PAUSE_FOR_SESSION -> {
+                if (!isRunningInForeground) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 wakeEngine.pause()
                 return START_STICKY
             }
             ACTION_RESUME_AFTER_SESSION -> {
+                if (!isRunningInForeground) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 if (!manuallyPaused && !callStateMonitor.isCallActive()) {
                     wakeEngine.resume()
                 }
@@ -90,6 +103,7 @@ class WakeWordService : Service() {
             this, Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
+            isRunningInForeground = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -104,24 +118,36 @@ class WakeWordService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        isRunningInForeground = true
 
-        wakeEngine.start {
-            if (callStateMonitor.isCallActive() || manuallyPaused) return@start
-            earconPlayer.playWakeChime()
-            val launchIntent = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                putExtra(JarvixTileService.EXTRA_START_VOICE, true)
+        wakeEngine.start(
+            onWakeChime = {
+                if (!callStateMonitor.isCallActive() && !manuallyPaused) {
+                    earconPlayer.playWakeChime()
+                }
+            },
+            onCommandCaptured = { trailingCommand ->
+                if (callStateMonitor.isCallActive() || manuallyPaused) return@start
+                val launchIntent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    if (trailingCommand.isNotBlank()) {
+                        putExtra(JarvixTileService.EXTRA_INITIAL_COMMAND, trailingCommand)
+                    } else {
+                        putExtra(JarvixTileService.EXTRA_START_VOICE, true)
+                    }
+                }
+                try {
+                    startActivity(launchIntent)
+                } catch (_: Exception) {
+                }
             }
-            try {
-                startActivity(launchIntent)
-            } catch (_: Exception) {
-            }
-        }
+        )
 
         return START_STICKY
     }
 
     override fun onDestroy() {
+        isRunningInForeground = false
         wakeEngine.stop()
         callStateMonitor.stop()
         serviceScope.cancel()
@@ -185,21 +211,28 @@ class WakeWordService : Service() {
         const val ACTION_PAUSE_FOR_SESSION = "com.example.jarvix.action.PAUSE_FOR_SESSION"
         const val ACTION_RESUME_AFTER_SESSION = "com.example.jarvix.action.RESUME_AFTER_SESSION"
 
+        @Volatile
+        var isRunningInForeground: Boolean = false
+            private set
+
         fun start(context: Context) {
             val intent = Intent(context, WakeWordService::class.java)
             ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {
+            isRunningInForeground = false
             context.stopService(Intent(context, WakeWordService::class.java))
         }
 
         fun pauseForActiveSession(context: Context) {
+            if (!isRunningInForeground) return
             val intent = Intent(context, WakeWordService::class.java).apply { action = ACTION_PAUSE_FOR_SESSION }
             try { context.startService(intent) } catch (_: Exception) {}
         }
 
         fun resumeAfterActiveSession(context: Context) {
+            if (!isRunningInForeground) return
             val intent = Intent(context, WakeWordService::class.java).apply { action = ACTION_RESUME_AFTER_SESSION }
             try { context.startService(intent) } catch (_: Exception) {}
         }

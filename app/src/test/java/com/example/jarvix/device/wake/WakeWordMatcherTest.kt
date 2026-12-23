@@ -1,5 +1,6 @@
 package com.example.jarvix.device.wake
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,5 +21,22 @@ class WakeWordMatcherTest {
         assertFalse(WakeWordMatcher.matches("hello world"))
         assertFalse(WakeWordMatcher.matches("open settings"))
         assertFalse(WakeWordMatcher.matches(""))
+    }
+
+    @Test
+    fun extractTrailingCommand_keepsInstructionSpokenAfterWakeWord() {
+        assertEquals(
+            "open blinkit and search apple",
+            WakeWordMatcher.extractTrailingCommand("hey jarvis, open blinkit and search apple")
+        )
+        assertEquals(
+            "take a screenshot",
+            WakeWordMatcher.extractTrailingCommand("JarviX take a screenshot")
+        )
+        assertEquals(
+            "ইউটিউব খোলো",
+            WakeWordMatcher.extractTrailingCommand("হ্যালো জারভিস, ইউটিউব খোলো")
+        )
+        assertEquals("", WakeWordMatcher.extractTrailingCommand("hey jarvis"))
     }
 }

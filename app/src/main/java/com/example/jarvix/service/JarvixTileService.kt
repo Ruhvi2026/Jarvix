@@ -43,5 +43,6 @@ class JarvixTileService : TileService() {
 
     companion object {
         const val EXTRA_START_VOICE = "extra_start_voice"
+        const val EXTRA_INITIAL_COMMAND = "extra_initial_command"
     }
 }

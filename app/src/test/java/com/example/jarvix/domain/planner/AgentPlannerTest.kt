@@ -183,5 +183,11 @@ class AgentPlannerTest {
         assertEquals("mom", tgAction.contactOrNumber)
         assertEquals("telegram", tgAction.callApp)
         assertTrue(tgAction.isVideoCall)
+
+        val fillerPlan = planner.createPlan("okay you do a thing open blink it and search for apples", appResolver = resolver)
+        assertTrue(fillerPlan.isExecutable)
+        assertEquals(3, fillerPlan.steps.size)
+        assertEquals("com.grofers.customerapp", (fillerPlan.steps[0].action as UIAction.LaunchTarget).packageName)
+        assertEquals("apples", (fillerPlan.steps[2].action as UIAction.InputText).text)
     }
 }

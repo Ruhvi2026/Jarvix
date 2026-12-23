@@ -1003,17 +1003,26 @@ class DefaultAgentPlanner : AgentPlanner {
     private fun isCameraPackage(pkg: String): Boolean = pkg.lowercase(Locale.ROOT).contains("camera")
 
     private fun stripPolitePrefix(input: String): String {
-        var cleaned = input
+        var cleaned = input.trim()
         val prefixes = listOf(
-            "can you please ", "could you please ", "would you please ",
-            "can you ", "could you ", "please ", "kindly ",
-            "hey jarvix ", "hi jarvix ", "jarvix "
+            "can you please ", "could you please ", "would you please ", "will you please ",
+            "okay you do a thing ", "ok you do a thing ", "do one thing ", "do a thing ",
+            "can you ", "could you ", "would you ", "please ", "kindly ",
+            "hey jarvix ", "hi jarvix ", "hey jarvis ", "hi jarvis ",
+            "ok jarvix ", "ok jarvis ", "okay jarvix ", "okay jarvis ",
+            "jarvix ", "jarvis ", "okay ", "ok ", "actually ", "just ", "bro ",
+            "আচ্ছা একটা কাজ করো ", "একটা কাজ করো "
         )
-        val lower = cleaned.lowercase(Locale.ROOT)
-        for (p in prefixes) {
-            if (lower.startsWith(p)) {
-                cleaned = cleaned.substring(p.length).trim()
-                break
+        var changed = true
+        while (changed) {
+            changed = false
+            val lower = cleaned.lowercase(Locale.ROOT)
+            for (p in prefixes) {
+                if (lower.startsWith(p)) {
+                    cleaned = cleaned.substring(p.length).trim()
+                    changed = true
+                    break
+                }
             }
         }
         while (cleaned.endsWith("?") || cleaned.endsWith("!") || cleaned.endsWith(".")) {

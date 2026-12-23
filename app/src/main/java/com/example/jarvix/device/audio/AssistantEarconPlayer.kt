@@ -4,18 +4,18 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 
 /**
- * Plays subtle earcon chimes for Alexa-style UX cues (wake detected, follow-up open/close,
- * and Brief Mode instant-action confirmations).
+ * Plays crisp, audible earcon chimes ("ting") for Alexa-style UX cues:
+ * wake detected, follow-up window closed, and Brief Mode instant-action confirmations.
+ * Uses STREAM_MUSIC so the chime stays clearly audible even when Notification volume is muted/low.
  */
 class AssistantEarconPlayer {
-    private fun playTone(toneType: Int, durationMs: Int) {
+    private fun playTone(toneType: Int, durationMs: Int, volume: Int = 85) {
         try {
-            val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45)
+            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, volume)
             tg.startTone(toneType, durationMs)
-            // Release safely after tone finishes on a lightweight daemon thread
             Thread {
                 try {
-                    Thread.sleep(durationMs + 80L)
+                    Thread.sleep(durationMs + 100L)
                 } catch (_: InterruptedException) {
                 } finally {
                     try { tg.release() } catch (_: Exception) {}
@@ -25,7 +25,10 @@ class AssistantEarconPlayer {
         }
     }
 
-    fun playWakeChime() = playTone(ToneGenerator.TONE_PROP_BEEP, 120)
-    fun playBriefDoneChime() = playTone(ToneGenerator.TONE_PROP_ACK, 90)
-    fun playFollowUpEndChime() = playTone(ToneGenerator.TONE_PROP_BEEP2, 80)
+    /** Crisp high-pitch "ting" sound immediately when "Jarvis" / "JarviX" is detected. */
+    fun playWakeChime() = playTone(ToneGenerator.TONE_PROP_ACK, 150, volume = 95)
+
+    fun playBriefDoneChime() = playTone(ToneGenerator.TONE_PROP_BEEP, 100, volume = 80)
+
+    fun playFollowUpEndChime() = playTone(ToneGenerator.TONE_PROP_BEEP2, 90, volume = 65)
 }

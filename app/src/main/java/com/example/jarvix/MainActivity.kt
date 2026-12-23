@@ -126,22 +126,31 @@ data object SettingsRoute : Route
 
 class MainActivity : ComponentActivity() {
     private val voiceLaunchTrigger = mutableIntStateOf(0)
+    private val pendingWakeCommand = mutableStateOf<String?>(null)
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
+    private fun consumeWakeIntent(intent: Intent?) {
+        if (intent == null) return
+        val cmd = intent.getStringExtra(JarvixTileService.EXTRA_INITIAL_COMMAND)?.trim()
+        if (!cmd.isNullOrEmpty()) {
+            intent.removeExtra(JarvixTileService.EXTRA_INITIAL_COMMAND)
+            pendingWakeCommand.value = cmd
+            return
+        }
         if (intent.getBooleanExtra(JarvixTileService.EXTRA_START_VOICE, false)) {
             intent.removeExtra(JarvixTileService.EXTRA_START_VOICE)
             voiceLaunchTrigger.intValue += 1
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeWakeIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent?.getBooleanExtra(JarvixTileService.EXTRA_START_VOICE, false) == true) {
-            intent.removeExtra(JarvixTileService.EXTRA_START_VOICE)
-            voiceLaunchTrigger.intValue += 1
-        }
+        consumeWakeIntent(intent)
         enableEdgeToEdge()
         setContent {
             JarvixTheme(darkTheme = true, dynamicColor = false) {
@@ -202,6 +211,14 @@ class MainActivity : ComponentActivity() {
                             backStack.add(OnboardingRoute)
                         }
                     }
+                    // Auto-start WakeWordService on app launch if user enabled it
+                    val wakeEnabledOnLaunch = memoryRepository.systemMemoryDataStore.wakeWordEnabledFlow.first()
+                    val hasMicOnLaunch = ContextCompat.checkSelfPermission(
+                        appContext, Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (wakeEnabledOnLaunch && hasMicOnLaunch) {
+                        WakeWordService.start(appContext)
+                    }
                     appResolver.warmUp()
                 }
 
@@ -211,6 +228,21 @@ class MainActivity : ComponentActivity() {
                             backStack.clear()
                             backStack.add(ChatRoute("jarvis-voice"))
                         }
+                    }
+                }
+
+                val currentWakeCommand by pendingWakeCommand
+                LaunchedEffect(currentWakeCommand) {
+                    val cmd = currentWakeCommand
+                    if (!cmd.isNullOrBlank()) {
+                        pendingWakeCommand.value = null
+                        if (backStack.lastOrNull() !is ChatRoute) {
+                            backStack.clear()
+                            backStack.add(ChatRoute("jarvis-voice"))
+                        }
+                        // Ensure orchestrator dependencies are wired before submitting
+                        delay(50L)
+                        mainOrchestrator.submitTask(cmd)
                     }
                 }
 
@@ -467,6 +499,7 @@ fun ChatScreen(
     var isSpeaking by remember { mutableStateOf(false) }
     var showExecutionLogs by remember { mutableStateOf(false) }
     var followUpTimerJob by remember { mutableStateOf<Job?>(null) }
+    var retriedServerDisconnect by remember { mutableStateOf(false) }
     var voiceStatus by remember { mutableStateOf<String?>(null) }
     var isForceOffline by remember { mutableStateOf(providerManager.isForceOffline()) }
     var selectedLocale by remember { mutableStateOf("en-IN") }
@@ -516,9 +549,20 @@ fun ChatScreen(
             }
 
             override fun onError(error: SttError) {
+                val callbackRef = this
                 coroutineScope.launch(Dispatchers.Main.immediate) {
                     followUpTimerJob?.cancel()
                     isListening = false
+                    // Auto-retry once on Android ERROR_SERVER_DISCONNECTED (11)
+                    if (error.code == 11 && !retriedServerDisconnect && callStateMonitor?.isCallActive() != true) {
+                        retriedServerDisconnect = true
+                        voiceStatus = "Speech server disconnected; retrying..."
+                        delay(450L)
+                        isListening = true
+                        effectiveSttManager.startListening(selectedLocale, callbackRef)
+                        return@launch
+                    }
+                    retriedServerDisconnect = false
                     voiceStatus = "Voice error (${error.code}): ${error.message}"
                     WakeWordService.resumeAfterActiveSession(context)
                 }
@@ -651,8 +695,14 @@ fun ChatScreen(
     }
 
     fun toggleVoiceInput() {
+        // Instant barge-in: tapping Mic while JarviX is speaking stops TTS and immediately listens!
+        if (isSpeaking && ttsManager != null) {
+            ttsManager.stop()
+            isSpeaking = false
+        }
         if (isListening) {
             isListening = false
+            followUpTimerJob?.cancel()
             voiceStatus = "Processing voice..."
             coroutineScope.launch {
                 effectiveSttManager.stopListening()
@@ -663,6 +713,7 @@ fun ChatScreen(
             ) == PackageManager.PERMISSION_GRANTED
 
             if (hasPermission) {
+                retriedServerDisconnect = false
                 startSttListening()
             } else {
                 permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -826,6 +877,25 @@ fun ChatScreen(
                 voiceStatus?.let { status ->
                     Spacer(modifier = Modifier.height(4.dp))
                     Text("Voice Status: $status", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                }
+                if (isSpeaking && ttsManager != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            ttsManager.stop()
+                            isSpeaking = false
+                            WakeWordService.resumeAfterActiveSession(context)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
+                            contentDescription = "Stop speaking",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Stop Speaking")
+                    }
                 }
             }
         }

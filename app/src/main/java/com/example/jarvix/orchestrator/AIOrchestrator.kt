@@ -380,6 +380,54 @@ class AIOrchestrator(
         activeJob = viewModelScope.launch {
             try {
                 memoryRepository?.recordCheckpoint(trimmedTask, "PLANNING", "Task submitted")
+
+                // 1. AI-First Hybrid Routing: when a real non-local LLM is online & available,
+                //    let the AI understand natural language (English/Bengali/Banglish/fillers) FIRST
+                //    and return structured single- or multi-step tool JSON.
+                val activeLlm = getActiveLlmProvider()
+                val lowerQuick = trimmedTask.lowercase().trim()
+                val isInstantSafetyOrExact = lowerQuick in setOf("stop", "cancel", "back", "home", "mute", "unmute")
+                if (activeLlm != null && !activeLlm.isLocal && !isInstantSafetyOrExact &&
+                    systemToolsAdapter != null
+                ) {
+                    val cloudModel = memoryRepository?.systemMemoryDataStore?.cloudModelNameFlow?.firstOrNull()
+                    val recentTurns = synchronized(conversationHistory) {
+                        conversationHistory.toList().takeLast(2)
+                            .joinToString("\n") { (q, a) -> "Prev User: $q | Prev JarviX: ${a.take(160)}" }
+                    }
+                    val screenPart = activeContextSnapshot?.takeIf {
+                        (System.currentTimeMillis() - it.timestampMs) < 5 * 60 * 1000L
+                    }?.let { "task=${it.task}, app=${it.foregroundPackage ?: "unknown"}, screen=${it.visibleScreenText.take(400)}" }
+                    val ctxNote = listOfNotNull(screenPart, recentTurns.takeIf { it.isNotBlank() }).joinToString("\n").ifBlank { null }
+                    appendLog("AI-First Router: asking ${activeLlm.getProviderName()} to understand instruction...")
+                    when (val decision = LlmAgentPlanner.routeWithLlm(trimmedTask, activeLlm, cloudModel, ctxNote)) {
+                        is LlmRouteDecision.ExecutePlan -> {
+                            appendLog("AI routed to ${decision.plan.steps.size} step(s): ${decision.plan.steps.joinToString { it.description }}")
+                            val controller = getController()
+                            val obs = try { controller.observeScreen() } catch (_: Exception) {
+                                ScreenObservation(emptyList(), 0, 0, 0f, 0, errorCode = ErrorCode.OBSERVATION_UNAVAILABLE)
+                            }
+                            updateContextSnapshot(trimmedTask, obs)
+                            _state.update {
+                                it.copy(
+                                    totalSteps = decision.plan.steps.size,
+                                    currentStepIndex = 0
+                                )
+                            }
+                            executeRemainingSteps(trimmedTask, controller, decision.plan, 0, obs, false)
+                            return@launch
+                        }
+                        LlmRouteDecision.AnswerAsConversation -> {
+                            handleConversation(trimmedTask, UserIntent.Conversation(trimmedTask), activeLlm)
+                            return@launch
+                        }
+                        LlmRouteDecision.FallbackToLocalPlanner -> {
+                            appendLog("AI router unavailable; falling back to local offline planner...")
+                        }
+                    }
+                }
+
+                // 2. Deterministic offline / fallback path
                 val userIntent = intentClassifier.classify(trimmedTask)
 
                 when (userIntent) {
@@ -399,31 +447,6 @@ class AIOrchestrator(
                     }
 
                     is UserIntent.Conversation -> {
-                        val activeLlm = getActiveLlmProvider()
-                        // If a real non-local LLM is configured, check whether it wants to invoke a device tool!
-                        val lowerTrim = trimmedTask.lowercase().trim()
-                        val obviouslyPlainChat = lowerTrim.endsWith("?") &&
-                            (lowerTrim.startsWith("what ") || lowerTrim.startsWith("who ") ||
-                                lowerTrim.startsWith("why ") || lowerTrim.startsWith("how ") ||
-                                lowerTrim.startsWith("does "))
-                        if (activeLlm != null && !activeLlm.isLocal && !obviouslyPlainChat &&
-                            systemToolsAdapter != null
-                        ) {
-                            val cloudModel = memoryRepository?.systemMemoryDataStore?.cloudModelNameFlow?.firstOrNull()
-                            when (val decision = LlmAgentPlanner.routeWithLlm(trimmedTask, activeLlm, cloudModel)) {
-                                is LlmRouteDecision.ExecutePlan -> {
-                                    appendLog("LLM routed request to tool: ${decision.plan.steps.first().description}")
-                                    val controller = getController()
-                                    val obs = try { controller.observeScreen() } catch (_: Exception) {
-                                        ScreenObservation(emptyList(), 0, 0, 0f, 0, errorCode = ErrorCode.OBSERVATION_UNAVAILABLE)
-                                    }
-                                    updateContextSnapshot(trimmedTask, obs)
-                                    executeRemainingSteps(trimmedTask, controller, decision.plan, 0, obs, false)
-                                    return@launch
-                                }
-                                LlmRouteDecision.AnswerAsConversation -> Unit
-                            }
-                        }
                         handleConversation(trimmedTask, userIntent, activeLlm)
                         return@launch
                     }
@@ -826,6 +849,8 @@ class AIOrchestrator(
                     appendLog("Skipping optional step ${step.stepId} (${step.description}): ${precheck.reason}")
                     continue
                 }
+                val failMsg = "Couldn't complete step ${step.stepId} (${step.description}): ${precheck.reason}"
+                appendChatMessage(ChatRole.ASSISTANT, failMsg)
                 _state.update {
                     it.copy(
                         currentState = ExecutionState.FAILED,
@@ -833,6 +858,7 @@ class AIOrchestrator(
                             .takeLast(MAX_LOG_LINES)
                     )
                 }
+                emitSpokenReply(failMsg, SpokenReplyMode.FOLLOW_UP_3S)
                 return
             }
 
@@ -865,6 +891,12 @@ class AIOrchestrator(
                     continue
                 }
                 val finalState = if (actionResult.status == ExecutionState.CANCELLED) ExecutionState.CANCELLED else ExecutionState.FAILED
+                val failMsg = toolMessage?.takeIf { it.isNotBlank() }
+                    ?: "Couldn't complete step ${step.stepId} (${step.description}): ${actionResult.errorCode}."
+                if (toolMessage.isNullOrBlank()) {
+                    appendChatMessage(ChatRole.ASSISTANT, failMsg)
+                    emitSpokenReply(failMsg, SpokenReplyMode.FOLLOW_UP_3S)
+                }
                 _state.update {
                     it.copy(
                         currentState = finalState,
@@ -902,6 +934,8 @@ class AIOrchestrator(
                     currentObs = postObservation
                     continue
                 }
+                val failMsg = "Couldn't verify step ${step.stepId}: ${verification.reason}"
+                appendChatMessage(ChatRole.ASSISTANT, failMsg)
                 _state.update {
                     it.copy(
                         currentState = ExecutionState.FAILED,
@@ -909,6 +943,7 @@ class AIOrchestrator(
                             .takeLast(MAX_LOG_LINES)
                     )
                 }
+                emitSpokenReply(failMsg, SpokenReplyMode.FOLLOW_UP_3S)
                 return
             }
             memoryRepository?.recordPlanStep(step.stepId, step.description, "COMPLETED")
@@ -1016,6 +1051,10 @@ class AIOrchestrator(
                 if (commTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "Communication tools unavailable."
                 val (res, msg, _) = commTools.openWhatsAppMessage(action.contact, action.message, appResolver)
                 res.copy(traceId = traceId) to msg
+            }
+            is UIAction.LaunchTarget -> {
+                val res = controller.executeAction(action).let { r -> if (r.traceId.isBlank()) r.copy(traceId = traceId) else r }
+                res to null
             }
             is UIAction.SearchInApp -> {
                 if (sysTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "System tools unavailable."

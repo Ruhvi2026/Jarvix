@@ -50,4 +50,21 @@ class LlmAgentPlannerTest {
         assertNull(LlmAgentPlanner.parseToolJsonToPlanStep("not json at all"))
         assertNull(LlmAgentPlanner.parseToolJsonToPlanStep("""{"tool":"place_call","contact":""}"""))
     }
+
+    @Test
+    fun parseToolJsonToPlanSteps_supportsMultiStepJsonArray() {
+        val raw = """
+            {"steps":[
+              {"tool":"open_app","app":"blink it"},
+              {"tool":"search_in_app","app":"blinkit","query":"apples"}
+            ]}
+        """.trimIndent()
+        val steps = LlmAgentPlanner.parseToolJsonToPlanSteps(raw)
+        assertNotNull(steps)
+        assertEquals(2, steps!!.size)
+        assertEquals("blinkit", (steps[0].action as UIAction.LaunchTarget).packageName)
+        val search = steps[1].action as UIAction.SearchInApp
+        assertEquals("blinkit", search.appNameOrPackage)
+        assertEquals("apples", search.query)
+    }
 }
