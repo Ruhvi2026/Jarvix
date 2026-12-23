@@ -17,4 +17,7 @@ interface SemanticMemoryDao {
 
     @Query("DELETE FROM semantic_memory WHERE id = :id")
     suspend fun deleteById(id: Int)
+
+    @Query("DELETE FROM semantic_memory")
+    suspend fun clear()
 }

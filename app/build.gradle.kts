@@ -18,6 +18,12 @@ android {
         versionCode = 1
         versionName = "1.0"
 
+        val gitSha = providers.exec {
+            commandLine("git", "rev-parse", "--short", "HEAD")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.map { it.trim().ifEmpty { "unknown" } }.orElse("unknown").get()
+        buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitSha\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -39,6 +45,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -69,6 +76,11 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.core)
     implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
+    implementation(libs.tensorflow.lite)
+    implementation(libs.tensorflow.lite.support) {
+        exclude(group = "org.tensorflow", module = "tensorflow-lite-support-api")
+    }
 
     testImplementation(libs.androidx.core)
     testImplementation(libs.androidx.junit)

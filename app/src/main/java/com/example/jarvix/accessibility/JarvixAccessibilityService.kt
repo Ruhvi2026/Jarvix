@@ -2,14 +2,21 @@ package com.example.jarvix.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.text.InputType
 import android.util.Log
+import android.view.Surface
+import android.view.ViewConfiguration
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.example.jarvix.domain.model.ActionResult
 import com.example.jarvix.domain.model.DeviceInfo
 import com.example.jarvix.domain.model.ErrorCode
@@ -17,38 +24,55 @@ import com.example.jarvix.domain.model.ExecutionState
 import com.example.jarvix.domain.model.ScreenObservation
 import com.example.jarvix.domain.model.UiElement
 import com.example.jarvix.domain.model.UiTarget
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 
 /**
  * Native Android Accessibility Service implementation for JarviX.
- * Captures real UI node hierarchies (ScreenObservation) and executes
- * semantic & gesture-based actions on the active device screen.
+ * Hardened with off-main tree traversal, password/sensitive text redaction,
+ * bounded depth/node traversal, safe node recycling, lifecycle rebind handling,
+ * alternative label matching, and ACTION_IME_ENTER search submission.
  */
-@Suppress("DEPRECATION")
 class JarvixAccessibilityService : AccessibilityService() {
 
-    private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-
     @Volatile
-    private var lastEventTime: Long = System.currentTimeMillis()
+    private var lastEventElapsedMs: Long = SystemClock.elapsedRealtime()
 
     @Volatile
     private var currentPackageName: String? = null
 
     @Volatile
-    private var currentClassName: String? = null
+    private var currentActivityName: String? = null
 
     companion object {
         private const val TAG = "JarvixAccessibility"
+        private const val MAX_TRAVERSAL_DEPTH = 40
+        private const val MAX_COLLECTED_NODES = 600
+        private const val QUIET_WINDOW_MS = 450L
+        private const val STABLE_POLL_MS = 100L
+        private const val TAP_DURATION_MS = 100L
+        private const val SWIPE_DEFAULT_DURATION_MS = 300L
+        private const val SCROLL_START_FRACTION = 0.75f
+        private const val SCROLL_END_FRACTION = 0.25f
 
         @Volatile
         var instance: JarvixAccessibilityService? = null
             private set
+
+        /**
+         * Pure helper for unit tests: redacts password or PIN text before exposing UI observations.
+         */
+        internal fun redactIfSensitive(text: String?, isPassword: Boolean, inputType: Int): String? {
+            if (text.isNullOrEmpty()) return text
+            val isPasswordInputType = (inputType and InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0 ||
+                (inputType and InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD) != 0 ||
+                (inputType and InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD) != 0 ||
+                (inputType and InputType.TYPE_NUMBER_VARIATION_PASSWORD) != 0
+            return if (isPassword || isPasswordInputType) "[REDACTED]" else text
+        }
     }
 
     override fun onServiceConnected() {
@@ -57,24 +81,33 @@ class JarvixAccessibilityService : AccessibilityService() {
         Log.d(TAG, "JarvixAccessibilityService Connected")
     }
 
+    override fun onRebind(intent: Intent?) {
+        super.onRebind(intent)
+        instance = this
+        Log.d(TAG, "JarvixAccessibilityService Rebound")
+    }
+
     override fun onUnbind(intent: Intent?): Boolean {
         Log.d(TAG, "JarvixAccessibilityService Unbound")
         instance = null
-        return super.onUnbind(intent)
+        return true // allow onRebind
     }
 
     override fun onDestroy() {
         super.onDestroy()
         Log.d(TAG, "JarvixAccessibilityService Destroyed")
         instance = null
-        serviceScope.cancel()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        event?.let { ev ->
-            lastEventTime = System.currentTimeMillis()
-            ev.packageName?.let { currentPackageName = it.toString() }
-            ev.className?.let { currentClassName = it.toString() }
+        event ?: return
+        lastEventElapsedMs = SystemClock.elapsedRealtime()
+        // Only update window package/activity on actual window state transitions
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString()
+            val cls = event.className?.toString()
+            if (!pkg.isNullOrBlank()) currentPackageName = pkg
+            if (!cls.isNullOrBlank()) currentActivityName = cls
         }
     }
 
@@ -90,52 +123,111 @@ class JarvixAccessibilityService : AccessibilityService() {
         )
     }
 
-    suspend fun getScreenObservation(): ScreenObservation = observeScreen()
+    private fun getWindowDimensions(): Triple<Int, Int, Float> {
+        val density = resources.displayMetrics.density
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val wm = getSystemService(WINDOW_SERVICE) as? WindowManager
+                val bounds = wm?.currentWindowMetrics?.bounds
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    Triple(bounds.width(), bounds.height(), density)
+                } else {
+                    val dm = resources.displayMetrics
+                    Triple(dm.widthPixels, dm.heightPixels, dm.density)
+                }
+            } catch (_: Exception) {
+                val dm = resources.displayMetrics
+                Triple(dm.widthPixels, dm.heightPixels, dm.density)
+            }
+        } else {
+            val dm = resources.displayMetrics
+            Triple(dm.widthPixels, dm.heightPixels, dm.density)
+        }
+    }
 
-    suspend fun observeScreen(): ScreenObservation {
-        val displayMetrics = resources.displayMetrics
-        val root = rootInActiveWindow ?: return ScreenObservation(
+    private fun getDisplayRotation(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                display?.rotation ?: Surface.ROTATION_0
+            } catch (_: Exception) {
+                Surface.ROTATION_0
+            }
+        } else {
+            try {
+                @Suppress("DEPRECATION")
+                (getSystemService(WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+            } catch (_: Exception) {
+                Surface.ROTATION_0
+            }
+        }
+    }
+
+    suspend fun observeScreen(): ScreenObservation = withContext(Dispatchers.Default) {
+        val (width, height, density) = getWindowDimensions()
+        val currentRotation = getDisplayRotation()
+        val root = try {
+            rootInActiveWindow
+        } catch (_: IllegalStateException) {
+            null
+        } ?: return@withContext ScreenObservation(
             elements = emptyList(),
-            screenWidth = displayMetrics.widthPixels,
-            screenHeight = displayMetrics.heightPixels,
-            density = displayMetrics.density,
-            rotation = resources.configuration.orientation,
+            screenWidth = width,
+            screenHeight = height,
+            density = density,
+            rotation = currentRotation,
             packageName = currentPackageName,
-            activityName = currentClassName
+            activityName = currentActivityName,
+            errorCode = ErrorCode.OBSERVATION_UNAVAILABLE
         )
 
         val elements = mutableListOf<UiElement>()
-        traverseNode(root, elements)
-        val activePackage = root.packageName?.toString() ?: currentPackageName
-        root.recycle()
+        val activePackage = try {
+            traverseNode(root, elements, depth = 0)
+            root.packageName?.toString() ?: currentPackageName
+        } catch (e: Exception) {
+            Log.w(TAG, "Screen traversal interrupted: ${e.message}")
+            currentPackageName
+        } finally {
+            safeRecycle(root)
+        }
 
-        return ScreenObservation(
+        val errorCode = if (elements.isEmpty()) ErrorCode.OBSERVATION_UNAVAILABLE else ErrorCode.NONE
+
+        ScreenObservation(
             elements = elements,
-            screenWidth = displayMetrics.widthPixels,
-            screenHeight = displayMetrics.heightPixels,
-            density = displayMetrics.density,
-            rotation = resources.configuration.orientation,
+            screenWidth = width,
+            screenHeight = height,
+            density = density,
+            rotation = currentRotation,
             packageName = activePackage,
-            activityName = currentClassName
+            activityName = currentActivityName,
+            errorCode = errorCode
         )
     }
 
-    private fun traverseNode(node: AccessibilityNodeInfo, elements: MutableList<UiElement>) {
+    private fun traverseNode(
+        node: AccessibilityNodeInfo,
+        elements: MutableList<UiElement>,
+        depth: Int
+    ) {
+        if (depth > MAX_TRAVERSAL_DEPTH || elements.size >= MAX_COLLECTED_NODES) return
+
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
 
-        val hasContent = !node.text.isNullOrEmpty() ||
-                !node.contentDescription.isNullOrEmpty() ||
-                !node.viewIdResourceName.isNullOrEmpty()
+        val safeText = redactIfSensitive(node.text?.toString(), node.isPassword, node.inputType)
+        val hasContent = !safeText.isNullOrEmpty() ||
+            !node.contentDescription.isNullOrEmpty() ||
+            !node.viewIdResourceName.isNullOrEmpty()
 
         if (node.isVisibleToUser && (!bounds.isEmpty || hasContent)) {
             elements.add(
                 UiElement(
-                    text = node.text?.toString(),
+                    text = safeText,
                     contentDescription = node.contentDescription?.toString(),
                     viewIdResourceName = node.viewIdResourceName,
                     className = node.className?.toString(),
-                    bounds = bounds,
+                    bounds = Rect(bounds),
                     isClickable = node.isClickable,
                     isEditable = node.isEditable,
                     isScrollable = node.isScrollable,
@@ -144,50 +236,101 @@ class JarvixAccessibilityService : AccessibilityService() {
                     isCheckable = node.isCheckable,
                     isChecked = node.isChecked,
                     isFocused = node.isFocused,
-                    packageName = node.packageName?.toString() ?: currentPackageName
+                    packageName = node.packageName?.toString() ?: currentPackageName,
+                    role = getRoleFromNode(node)
                 )
             )
         }
 
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i)
+        val childCount = node.childCount
+        for (i in 0 until childCount) {
+            if (elements.size >= MAX_COLLECTED_NODES) break
+            val child = try {
+                node.getChild(i)
+            } catch (_: IllegalStateException) {
+                null
+            }
             if (child != null) {
-                traverseNode(child, elements)
-                child.recycle()
+                try {
+                    traverseNode(child, elements, depth + 1)
+                } finally {
+                    safeRecycle(child)
+                }
             }
         }
     }
 
-    suspend fun launchTarget(packageName: String): ActionResult {
-        val intent = packageManager.getLaunchIntentForPackage(packageName)
-        if (intent != null) {
+    private fun getRoleFromNode(node: AccessibilityNodeInfo): String? {
+        try {
+            val compat = AccessibilityNodeInfoCompat.wrap(node)
+            val roleDesc = compat.roleDescription?.toString()
+            if (!roleDesc.isNullOrEmpty()) return roleDesc
+        } catch (_: Exception) {
+        }
+        return getRoleFromClassName(node.className?.toString())
+    }
+
+    private fun getRoleFromClassName(className: String?): String? {
+        if (className == null) return null
+        return when {
+            className.contains("Button", ignoreCase = true) -> "button"
+            className.contains("EditText", ignoreCase = true) -> "input"
+            className.contains("CheckBox", ignoreCase = true) -> "checkbox"
+            className.contains("RadioButton", ignoreCase = true) -> "radiobutton"
+            className.contains("ImageView", ignoreCase = true) || className.contains("Image", ignoreCase = true) -> "image"
+            className.contains("TextView", ignoreCase = true) -> "text"
+            else -> className.substringAfterLast('.')
+        }
+    }
+
+    suspend fun launchTarget(packageName: String): ActionResult = withContext(Dispatchers.Main) {
+        try {
+            val intent = packageManager.getLaunchIntentForPackage(packageName)
+                ?: return@withContext ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(intent)
-            return ActionResult(ExecutionState.COMPLETED)
+            ActionResult(ExecutionState.COMPLETED)
+        } catch (e: ActivityNotFoundException) {
+            Log.w(TAG, "Activity not found for $packageName: ${e.message}")
+            ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException launching $packageName: ${e.message}")
+            ActionResult(ExecutionState.FAILED, ErrorCode.PERMISSION_NOT_GRANTED)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed launching $packageName: ${e.message}")
+            ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED)
         }
-        return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
     }
 
     suspend fun tap(target: UiTarget): ActionResult {
-        val node = findNode(target) ?: return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
+        val node = withContext(Dispatchers.Default) { findNode(target) }
+            ?: run {
+                // Direct bounds fallback if caller passed live-resolved bounds without text match
+                val b = target.bounds
+                if (b != null && !b.isEmpty) {
+                    return dispatchTap(b.centerX().toFloat(), b.centerY().toFloat())
+                }
+                return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
+            }
 
         val bounds = Rect()
-        node.getBoundsInScreen(bounds)
-
-        val clickableNode = findClickableAncestor(node)
-        if (clickableNode != null) {
-            val clicked = clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            clickableNode.recycle()
-            if (node != clickableNode) {
-                node.recycle()
+        val clicked = try {
+            node.getBoundsInScreen(bounds)
+            val clickableNode = findAncestor(node) { it.isClickable }
+            if (clickableNode != null) {
+                try {
+                    clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                } finally {
+                    if (clickableNode !== node) safeRecycle(clickableNode)
+                }
+            } else {
+                false
             }
-            if (clicked) {
-                return ActionResult(ExecutionState.COMPLETED)
-            }
-        } else {
-            node.recycle()
+        } finally {
+            safeRecycle(node)
         }
 
+        if (clicked) return ActionResult(ExecutionState.COMPLETED)
         if (!bounds.isEmpty) {
             return dispatchTap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
         }
@@ -195,92 +338,143 @@ class JarvixAccessibilityService : AccessibilityService() {
     }
 
     suspend fun longPress(target: UiTarget): ActionResult {
-        val node = findNode(target) ?: return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
+        val node = withContext(Dispatchers.Default) { findNode(target) }
+            ?: return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
 
         val bounds = Rect()
-        node.getBoundsInScreen(bounds)
-
-        val longClickableNode = findLongClickableAncestor(node)
-        if (longClickableNode != null) {
-            val longClicked = longClickableNode.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
-            longClickableNode.recycle()
-            if (node != longClickableNode) {
-                node.recycle()
+        val longClicked = try {
+            node.getBoundsInScreen(bounds)
+            val lcNode = findAncestor(node) { it.isLongClickable }
+            if (lcNode != null) {
+                try {
+                    lcNode.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+                } finally {
+                    if (lcNode !== node) safeRecycle(lcNode)
+                }
+            } else {
+                false
             }
-            if (longClicked) {
-                return ActionResult(ExecutionState.COMPLETED)
-            }
-        } else {
-            node.recycle()
+        } finally {
+            safeRecycle(node)
         }
 
+        if (longClicked) return ActionResult(ExecutionState.COMPLETED)
         if (!bounds.isEmpty) {
+            val duration = ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(600L)
             return dispatchSwipe(
                 bounds.centerX().toFloat(),
                 bounds.centerY().toFloat(),
                 bounds.centerX().toFloat(),
                 bounds.centerY().toFloat(),
-                1000L
+                duration
             )
         }
         return ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED)
     }
 
-    suspend fun inputText(text: String, target: UiTarget): ActionResult {
-        val node = findNode(target) ?: findFocusedOrEditableNode()
-        if (node != null) {
-            val bounds = Rect()
-            node.getBoundsInScreen(bounds)
+    suspend fun inputText(text: String, target: UiTarget, submit: Boolean = false): ActionResult {
+        val hasTargetCriteria = target.viewIdResourceName != null ||
+            target.allCandidateLabels().isNotEmpty() ||
+            target.className != null ||
+            target.bounds != null ||
+            target.role != null
 
-            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+        val targetNode = withContext(Dispatchers.Default) {
+            if (hasTargetCriteria) {
+                findNode(target) ?: findFocusedOrEditableNode()
+            } else {
+                findFocusedOrEditableNode()
+            }
+        } ?: return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
+
+        val editableNode = try {
+            findEditableNodeDownward(targetNode, depth = 0)
+        } finally {
+            if (targetNode.isEditable.not()) {
+                // Keep targetNode until after findEditableNodeDownward completes
+            }
+        }
+
+        if (editableNode == null || !editableNode.isEditable) {
+            if (editableNode !== targetNode) safeRecycle(editableNode)
+            safeRecycle(targetNode)
+            return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
+        }
+
+        return try {
+            editableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            editableNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
 
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
-            val textSet = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            node.recycle()
+            val textSet = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+
+            if (textSet && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                delay(150L)
+                editableNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }
 
             if (textSet) {
-                return ActionResult(ExecutionState.COMPLETED)
+                ActionResult(ExecutionState.COMPLETED)
+            } else {
+                ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED)
             }
-
-            if (!bounds.isEmpty) {
-                dispatchTap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
-            }
-            return ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED)
+        } finally {
+            if (editableNode !== targetNode) safeRecycle(editableNode)
+            safeRecycle(targetNode)
         }
-        return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
+    }
+
+    /**
+     * Strictly downward bounded search (fixes the old O(N*depth) parent-walk bug).
+     */
+    private fun findEditableNodeDownward(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+        if (depth > MAX_TRAVERSAL_DEPTH) return null
+        if (node.isEditable && node.isEnabled && node.isVisibleToUser) {
+            return obtainCopy(node)
+        }
+        for (i in 0 until node.childCount) {
+            val child = try { node.getChild(i) } catch (_: IllegalStateException) { null } ?: continue
+            val found = try {
+                findEditableNodeDownward(child, depth + 1)
+            } finally {
+                safeRecycle(child)
+            }
+            if (found != null) return found
+        }
+        return null
     }
 
     suspend fun scroll(forward: Boolean): ActionResult {
-        val root = rootInActiveWindow
-        if (root != null) {
-            val scrollableNode = findScrollableNode(root)
-            root.recycle()
+        val root = try { rootInActiveWindow } catch (_: IllegalStateException) { null }
+        val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
 
-            if (scrollableNode != null) {
-                val action = if (forward) {
-                    AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                } else {
-                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        if (root != null) {
+            val scrollable = try {
+                findScrollableNode(root, depth = 0)
+            } finally {
+                safeRecycle(root)
+            }
+            if (scrollable != null) {
+                val scrolled = try {
+                    scrollable.performAction(action)
+                } finally {
+                    safeRecycle(scrollable)
                 }
-                val success = scrollableNode.performAction(action)
-                scrollableNode.recycle()
-                if (success) {
-                    return ActionResult(ExecutionState.COMPLETED)
-                }
+                if (scrolled) return ActionResult(ExecutionState.COMPLETED)
             }
         }
 
-        val metrics = resources.displayMetrics
-        val width = metrics.widthPixels.toFloat()
-        val height = metrics.heightPixels.toFloat()
-
-        val startY = if (forward) height * 0.75f else height * 0.25f
-        val endY = if (forward) height * 0.25f else height * 0.75f
-
-        return dispatchSwipe(width / 2f, startY, width / 2f, endY, 300L)
+        val (width, height, _) = getWindowDimensions()
+        val startX = width / 2f
+        val (startY, endY) = if (forward) {
+            (height * SCROLL_START_FRACTION) to (height * SCROLL_END_FRACTION)
+        } else {
+            (height * SCROLL_END_FRACTION) to (height * SCROLL_START_FRACTION)
+        }
+        return dispatchSwipe(startX, startY, startX, endY, SWIPE_DEFAULT_DURATION_MS)
     }
 
     suspend fun swipe(
@@ -288,9 +482,9 @@ class JarvixAccessibilityService : AccessibilityService() {
         startY: Float,
         endX: Float,
         endY: Float,
-        durationMs: Long = 300L
+        durationMs: Long = SWIPE_DEFAULT_DURATION_MS
     ): ActionResult {
-        return dispatchSwipe(startX, startY, endX, endY, durationMs)
+        return dispatchSwipe(startX, startY, endX, endY, durationMs.coerceIn(50L, 5000L))
     }
 
     suspend fun pressBack(): ActionResult {
@@ -302,172 +496,199 @@ class JarvixAccessibilityService : AccessibilityService() {
         }
     }
 
+    suspend fun takeScreenshotAction(): ActionResult {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val ok = performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            if (ok) ActionResult(ExecutionState.COMPLETED) else ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED)
+        } else {
+            ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE)
+        }
+    }
+
+    suspend fun performSystemGlobal(action: String): ActionResult {
+        val globalId = when (action.lowercase()) {
+            "home", "go home" -> GLOBAL_ACTION_HOME
+            "recents", "recent apps", "overview" -> GLOBAL_ACTION_RECENTS
+            "notifications", "notification shade" -> GLOBAL_ACTION_NOTIFICATIONS
+            "quick_settings", "quick settings" -> GLOBAL_ACTION_QUICK_SETTINGS
+            "lock", "lock screen" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) GLOBAL_ACTION_LOCK_SCREEN else return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE)
+            "power", "power dialog" -> GLOBAL_ACTION_POWER_DIALOG
+            else -> return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
+        }
+        val ok = performGlobalAction(globalId)
+        return if (ok) ActionResult(ExecutionState.COMPLETED) else ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED)
+    }
+
     suspend fun waitForStableScreen(timeoutMillis: Long = 5000L): Boolean {
-        val startTime = System.currentTimeMillis()
-        val quietWindowMs = 500L
-        while (System.currentTimeMillis() - startTime < timeoutMillis) {
-            val elapsedSinceLastEvent = System.currentTimeMillis() - lastEventTime
-            if (elapsedSinceLastEvent >= quietWindowMs) {
+        val startTime = SystemClock.elapsedRealtime()
+        // Wait briefly so a newly triggered transition has time to emit its first event
+        delay(200L)
+        while (SystemClock.elapsedRealtime() - startTime < timeoutMillis) {
+            val timeSinceLastEvent = SystemClock.elapsedRealtime() - lastEventElapsedMs
+            if (timeSinceLastEvent >= QUIET_WINDOW_MS) {
                 return true
             }
-            kotlinx.coroutines.delay(100)
+            delay(STABLE_POLL_MS)
         }
         return false
     }
 
     private fun findNode(target: UiTarget): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
+        val root = try { rootInActiveWindow } catch (_: IllegalStateException) { null } ?: return null
         val matches = mutableListOf<AccessibilityNodeInfo>()
-        collectMatchingNodes(root, target, matches)
-        root.recycle()
-
-        if (matches.isEmpty()) return null
-        val selectedIndex = target.index.coerceIn(0, matches.size - 1)
-        val selected = matches[selectedIndex]
-
-        for (i in matches.indices) {
-            if (i != selectedIndex) {
-                matches[i].recycle()
+        try {
+            collectMatchingNodes(root, target, matches, depth = 0)
+            if (matches.isEmpty()) return null
+            // Reject out-of-bounds index instead of silently tapping the wrong element
+            if (target.index < 0 || target.index >= matches.size) {
+                matches.forEach { safeRecycle(it) }
+                return null
             }
+            val selected = matches[target.index]
+            matches.forEachIndexed { idx, n ->
+                if (idx != target.index) safeRecycle(n)
+            }
+            return selected
+        } finally {
+            safeRecycle(root)
         }
-        return selected
     }
 
     private fun collectMatchingNodes(
         node: AccessibilityNodeInfo,
         target: UiTarget,
-        results: MutableList<AccessibilityNodeInfo>
+        matches: MutableList<AccessibilityNodeInfo>,
+        depth: Int
     ) {
-        if (isNodeMatch(node, target)) {
-            results.add(AccessibilityNodeInfo.obtain(node))
+        if (depth > MAX_TRAVERSAL_DEPTH || matches.size >= 50) return
+
+        if (node.isVisibleToUser && node.isEnabled && isNodeMatch(node, target)) {
+            matches.add(obtainCopy(node))
         }
+
         for (i in 0 until node.childCount) {
-            val child = node.getChild(i)
-            if (child != null) {
-                collectMatchingNodes(child, target, results)
-                child.recycle()
+            val child = try { node.getChild(i) } catch (_: IllegalStateException) { null } ?: continue
+            try {
+                collectMatchingNodes(child, target, matches, depth + 1)
+            } finally {
+                safeRecycle(child)
             }
         }
     }
 
     private fun isNodeMatch(node: AccessibilityNodeInfo, target: UiTarget): Boolean {
-        target.viewIdResourceName?.let { id ->
-            val nodeResId = node.viewIdResourceName
-            if (nodeResId == null || (!nodeResId.equals(id, ignoreCase = true) && !nodeResId.endsWith(":id/$id"))) {
-                return false
-            }
+        if (target.viewIdResourceName != null) {
+            val nodeResId = node.viewIdResourceName ?: ""
+            val matchesId = nodeResId.equals(target.viewIdResourceName, ignoreCase = true) ||
+                nodeResId.endsWith(":id/${target.viewIdResourceName}", ignoreCase = true)
+            if (matchesId) return true
         }
-        target.text?.let { text ->
+
+        val labels = target.allCandidateLabels()
+        if (labels.isNotEmpty()) {
             val nodeText = node.text?.toString()
-            if (nodeText == null || !nodeText.contains(text, ignoreCase = true)) {
-                return false
-            }
-        }
-        target.contentDescription?.let { desc ->
             val nodeDesc = node.contentDescription?.toString()
-            if (nodeDesc == null || !nodeDesc.contains(desc, ignoreCase = true)) {
-                return false
+            val matchesLabel = labels.any { label ->
+                (nodeText != null && nodeText.contains(label, ignoreCase = true)) ||
+                    (nodeDesc != null && nodeDesc.contains(label, ignoreCase = true))
             }
+            if (!matchesLabel) return false
         }
-        target.className?.let { clazz ->
-            val nodeClass = node.className?.toString()
-            if (nodeClass == null || !nodeClass.contains(clazz, ignoreCase = true)) {
-                return false
-            }
+
+        if (target.className != null) {
+            val nodeClass = node.className?.toString() ?: return false
+            if (!nodeClass.contains(target.className, ignoreCase = true)) return false
         }
-        target.bounds?.let { bounds ->
+
+        if (target.role != null) {
+            val nodeRole = getRoleFromNode(node) ?: return false
+            if (!nodeRole.equals(target.role, ignoreCase = true)) return false
+        }
+
+        if (target.bounds != null && !target.bounds.isEmpty && labels.isEmpty() && target.viewIdResourceName == null) {
             val nodeBounds = Rect()
             node.getBoundsInScreen(nodeBounds)
-            if (!Rect.intersects(nodeBounds, bounds)) {
-                return false
-            }
+            if (nodeBounds != target.bounds) return false
         }
-        return target.viewIdResourceName != null || target.text != null ||
-                target.contentDescription != null || target.className != null || target.bounds != null
+
+        val hasAnyCriteria = target.viewIdResourceName != null || labels.isNotEmpty() ||
+            target.className != null || target.role != null || (target.bounds != null && !target.bounds.isEmpty)
+        return hasAnyCriteria
     }
 
-    private fun findClickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        var curr: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(node)
-        while (curr != null) {
-            if (curr.isClickable) {
-                return curr
+    private fun findAncestor(
+        node: AccessibilityNodeInfo,
+        predicate: (AccessibilityNodeInfo) -> Boolean
+    ): AccessibilityNodeInfo? {
+        if (predicate(node)) return obtainCopy(node)
+        var current: AccessibilityNodeInfo? = try { node.parent } catch (_: IllegalStateException) { null }
+        var steps = 0
+        while (current != null && steps < 10) {
+            if (predicate(current)) {
+                return current
             }
-            val parent = curr.parent
-            curr.recycle()
-            curr = parent
+            val parent = try { current.parent } catch (_: IllegalStateException) { null }
+            safeRecycle(current)
+            current = parent
+            steps++
         }
+        if (current != null) safeRecycle(current)
         return null
     }
 
-    private fun findLongClickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        var curr: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(node)
-        while (curr != null) {
-            if (curr.isLongClickable) {
-                return curr
-            }
-            val parent = curr.parent
-            curr.recycle()
-            curr = parent
-        }
-        return null
-    }
-
+    /**
+     * Two-pass lookup: prefers *focused* editable node first, then falls back to first visible enabled editable node.
+     */
     private fun findFocusedOrEditableNode(): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
-        val result = findFocusedOrEditableRecursive(root)
-        root.recycle()
-        return result
+        val root = try { rootInActiveWindow } catch (_: IllegalStateException) { null } ?: return null
+        return try {
+            findEditableByPredicate(root, depth = 0) { it.isFocused && it.isEditable && it.isVisibleToUser && it.isEnabled }
+                ?: findEditableByPredicate(root, depth = 0) { it.isEditable && it.isVisibleToUser && it.isEnabled }
+        } finally {
+            safeRecycle(root)
+        }
     }
 
-    private fun findFocusedOrEditableRecursive(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (node.isFocused && node.isEditable) {
-            return AccessibilityNodeInfo.obtain(node)
-        }
-        if (node.isEditable) {
-            return AccessibilityNodeInfo.obtain(node)
-        }
+    private fun findEditableByPredicate(
+        node: AccessibilityNodeInfo,
+        depth: Int,
+        predicate: (AccessibilityNodeInfo) -> Boolean
+    ): AccessibilityNodeInfo? {
+        if (depth > MAX_TRAVERSAL_DEPTH) return null
+        if (predicate(node)) return obtainCopy(node)
         for (i in 0 until node.childCount) {
-            val child = node.getChild(i)
-            if (child != null) {
-                val found = findFocusedOrEditableRecursive(child)
-                child.recycle()
-                if (found != null) return found
+            val child = try { node.getChild(i) } catch (_: IllegalStateException) { null } ?: continue
+            val found = try {
+                findEditableByPredicate(child, depth + 1, predicate)
+            } finally {
+                safeRecycle(child)
             }
+            if (found != null) return found
         }
         return null
     }
 
-    private fun findScrollableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (node.isScrollable) return AccessibilityNodeInfo.obtain(node)
+    private fun findScrollableNode(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+        if (depth > MAX_TRAVERSAL_DEPTH) return null
+        if (node.isScrollable && node.isVisibleToUser) return obtainCopy(node)
         for (i in 0 until node.childCount) {
-            val child = node.getChild(i)
-            if (child != null) {
-                val found = findScrollableNode(child)
-                child.recycle()
-                if (found != null) return found
+            val child = try { node.getChild(i) } catch (_: IllegalStateException) { null } ?: continue
+            val found = try {
+                findScrollableNode(child, depth + 1)
+            } finally {
+                safeRecycle(child)
             }
+            if (found != null) return found
         }
         return null
     }
 
-    private suspend fun dispatchTap(x: Float, y: Float): ActionResult = suspendCancellableCoroutine { cont ->
+    private suspend fun dispatchTap(x: Float, y: Float): ActionResult {
+        if (!x.isFinite() || !y.isFinite() || x < 0f || y < 0f) {
+            return ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED)
+        }
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 100)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-
-        val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                if (cont.isActive) cont.resume(ActionResult(ExecutionState.COMPLETED))
-            }
-
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                if (cont.isActive) cont.resume(ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED))
-            }
-        }, null)
-
-        if (!dispatched && cont.isActive) {
-            cont.resume(ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE))
-        }
+        return dispatchGesturePath(path, TAP_DURATION_MS)
     }
 
     private suspend fun dispatchSwipe(
@@ -475,27 +696,52 @@ class JarvixAccessibilityService : AccessibilityService() {
         startY: Float,
         endX: Float,
         endY: Float,
-        durationMs: Long = 300L
-    ): ActionResult = suspendCancellableCoroutine { cont ->
+        durationMs: Long
+    ): ActionResult {
+        if (!startX.isFinite() || !startY.isFinite() || !endX.isFinite() || !endY.isFinite() ||
+            startX < 0f || startY < 0f || endX < 0f || endY < 0f
+        ) {
+            return ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED)
+        }
         val path = Path().apply {
             moveTo(startX, startY)
             lineTo(endX, endY)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceAtLeast(50L))
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesturePath(path, durationMs.coerceIn(50L, 5000L))
+    }
 
-        val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                if (cont.isActive) cont.resume(ActionResult(ExecutionState.COMPLETED))
+    private suspend fun dispatchGesturePath(path: Path, durationMs: Long): ActionResult =
+        suspendCancellableCoroutine { cont ->
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
+                .build()
+
+            val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(ActionResult(ExecutionState.COMPLETED))
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED))
+                }
+            }, null)
+
+            if (!dispatched && cont.isActive) {
+                cont.resume(ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED))
             }
+        }
 
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                if (cont.isActive) cont.resume(ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED))
-            }
-        }, null)
+    @Suppress("DEPRECATION")
+    private fun obtainCopy(node: AccessibilityNodeInfo): AccessibilityNodeInfo {
+        return AccessibilityNodeInfo.obtain(node)
+    }
 
-        if (!dispatched && cont.isActive) {
-            cont.resume(ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE))
+    @Suppress("DEPRECATION")
+    private fun safeRecycle(node: AccessibilityNodeInfo?) {
+        if (node == null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        try {
+            node.recycle()
+        } catch (_: IllegalStateException) {
         }
     }
 }

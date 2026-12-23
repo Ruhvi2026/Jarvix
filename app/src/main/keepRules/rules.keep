@@ -1,12 +1,19 @@
-# Add project specific R8 rules here.
-# AGP will combine all keep rule files in src/main/keepRules to pass to R8
-#
-# For more details, see
-#   https://d.android.com/r/tools/r8/keep-rules
+# JarviX R8 / ProGuard keep rules
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Accessibility Service entry point
+-keep class com.example.jarvix.accessibility.JarvixAccessibilityService { <init>(); }
+
+# Shizuku reflection target (used by ShizukuDeviceAdapter#execArgs)
+-keepclassmembers class rikka.shizuku.Shizuku {
+    private static rikka.shizuku.ShizukuRemoteProcess newProcess(java.lang.String[], java.lang.String[], java.lang.String);
+}
+-keep class rikka.shizuku.ShizukuProvider { <init>(); }
+-dontwarn rikka.shizuku.**
+
+# TensorFlow Lite runtime (rely on consumer keep rules + minimal JNI warning suppression)
+-dontwarn org.tensorflow.lite.**
+
+# Room entities and database
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep @androidx.room.Entity class *
+-dontwarn androidx.room.paging.**

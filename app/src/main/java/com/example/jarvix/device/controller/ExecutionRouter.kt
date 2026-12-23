@@ -2,6 +2,7 @@ package com.example.jarvix.device.controller
 
 import android.os.Build
 import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
+import com.example.jarvix.device.adapter.AppiumRemoteAdapter
 import com.example.jarvix.device.adapter.MobileRunBridgeAdapter
 import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
 import com.example.jarvix.domain.DeviceController
@@ -12,6 +13,7 @@ import com.example.jarvix.domain.model.ExecutionState
 import com.example.jarvix.domain.model.ScreenObservation
 import com.example.jarvix.domain.model.UIAction
 import com.example.jarvix.domain.model.UiTarget
+import kotlinx.coroutines.CancellationException
 
 /**
  * ExecutionRouter routes device execution across available controller adapters
@@ -52,12 +54,7 @@ class ExecutionRouter(
     }
 
     override fun getActiveAdapter(): DeviceController? {
-        for (adapter in getOrderedAdapters()) {
-            if (isAdapterAvailable(adapter)) {
-                return adapter
-            }
-        }
-        return getOrderedAdapters().firstOrNull()
+        return getOrderedAdapters().firstOrNull { isAdapterAvailable(it) }
     }
 
     private fun isAdapterAvailable(adapter: DeviceController): Boolean {
@@ -65,6 +62,7 @@ class ExecutionRouter(
             is AccessibilityDeviceAdapter -> adapter.isServiceConnected()
             is ShizukuDeviceAdapter -> adapter.isShizukuAvailable()
             is MobileRunBridgeAdapter -> adapter.isConfigured()
+            is AppiumRemoteAdapter -> false
             else -> true
         }
     }
@@ -74,7 +72,9 @@ class ExecutionRouter(
             if (isAdapterAvailable(adapter)) {
                 try {
                     return adapter.getDeviceInfo()
-                } catch (_: Throwable) {}
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                }
             }
         }
         return DeviceInfo(
@@ -89,13 +89,22 @@ class ExecutionRouter(
             if (isAdapterAvailable(adapter)) {
                 try {
                     val obs = adapter.observeScreen()
-                    if (obs.elements.isNotEmpty() || obs.screenWidth > 0) {
+                    if (obs.elements.isNotEmpty()) {
                         return obs
                     }
-                } catch (_: Throwable) {}
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                }
             }
         }
-        return ScreenObservation(emptyList(), 0, 0, 0f, 0)
+        return ScreenObservation(
+            elements = emptyList(),
+            screenWidth = 0,
+            screenHeight = 0,
+            density = 0f,
+            rotation = 0,
+            errorCode = ErrorCode.OBSERVATION_UNAVAILABLE
+        )
     }
 
     override suspend fun launchTarget(packageName: String): ActionResult {
@@ -111,7 +120,11 @@ class ExecutionRouter(
     }
 
     override suspend fun inputText(text: String, target: UiTarget): ActionResult {
-        return executeWithFallback { inputText(text, target) }
+        return inputText(text, target, submit = false)
+    }
+
+    override suspend fun inputText(text: String, target: UiTarget, submit: Boolean): ActionResult {
+        return executeWithFallback { inputText(text, target, submit) }
     }
 
     override suspend fun swipe(
@@ -132,39 +145,52 @@ class ExecutionRouter(
         return executeWithFallback { pressBack() }
     }
 
+    override suspend fun takeScreenshot(): ActionResult {
+        return executeWithFallback { takeScreenshot() }
+    }
+
+    override suspend fun performSystemGlobal(action: String): ActionResult {
+        return executeWithFallback { performSystemGlobal(action) }
+    }
+
     override suspend fun waitForStableScreen(timeoutMillis: Long): Boolean {
         for (adapter in getOrderedAdapters()) {
             if (isAdapterAvailable(adapter)) {
                 try {
-                    if (adapter.waitForStableScreen(timeoutMillis)) {
-                        return true
-                    }
-                } catch (_: Throwable) {}
+                    if (adapter.waitForStableScreen(timeoutMillis)) return true
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                }
             }
         }
         return false
     }
 
-    override suspend fun routeAction(action: UIAction): ActionResult {
-        return executeAction(action)
-    }
+    override suspend fun routeAction(action: UIAction): ActionResult = executeAction(action)
 
-    private inline fun executeWithFallback(actionBlock: DeviceController.() -> ActionResult): ActionResult {
+    private suspend inline fun executeWithFallback(actionBlock: DeviceController.() -> ActionResult): ActionResult {
         var lastResult: ActionResult? = null
         for (adapter in getOrderedAdapters()) {
-            if (isAdapterAvailable(adapter)) {
-                try {
-                    val result = adapter.actionBlock()
-                    if (result.status == ExecutionState.COMPLETED) {
-                        return result
-                    }
-                    lastResult = result
-                } catch (_: Throwable) {}
+            if (!isAdapterAvailable(adapter)) continue
+            try {
+                val result = adapter.actionBlock()
+                if (result.status == ExecutionState.COMPLETED) {
+                    return result
+                }
+                lastResult = result
+                // Never blindly replay a potentially executed action on a different adapter
+                if (result.errorCode != ErrorCode.CAPABILITY_UNAVAILABLE &&
+                    result.errorCode != ErrorCode.PERMISSION_NOT_GRANTED
+                ) {
+                    return result
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
             }
         }
         return lastResult ?: ActionResult(
             status = ExecutionState.FAILED,
-            errorCode = ErrorCode.EXECUTION_FAILED
+            errorCode = ErrorCode.CAPABILITY_UNAVAILABLE
         )
     }
 }

@@ -2,196 +2,1192 @@ package com.example.jarvix.orchestrator
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.jarvix.data.datastore.CallConfirmationMode
+import com.example.jarvix.data.datastore.SearchEngine
+import com.example.jarvix.data.repository.MemoryRepository
 import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
 import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
+import com.example.jarvix.device.app.AppResolver
+import com.example.jarvix.device.app.PackageManagerAppResolver
+import com.example.jarvix.device.audio.CallStateMonitor
 import com.example.jarvix.device.controller.ExecutionRouter
+import com.example.jarvix.device.tools.CommunicationToolsAdapter
+import com.example.jarvix.device.tools.ContactMatch
+import com.example.jarvix.device.tools.SystemToolsAdapter
 import com.example.jarvix.domain.DeviceController
+import com.example.jarvix.domain.autonomy.AutonomyPolicy
+import com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy
+import com.example.jarvix.domain.autonomy.DefaultToolRegistry
+import com.example.jarvix.domain.autonomy.Tool
+import com.example.jarvix.domain.autonomy.ToolRegistry
+import com.example.jarvix.domain.intent.DefaultIntentClassifier
+import com.example.jarvix.domain.intent.IntentClassifier
+import com.example.jarvix.domain.intent.UserIntent
+import com.example.jarvix.domain.intent.VoiceConfirmationParser
+import com.example.jarvix.domain.intent.VoiceConfirmationReply
 import com.example.jarvix.domain.model.ActionResult
+import com.example.jarvix.domain.model.ErrorCode
 import com.example.jarvix.domain.model.ExecutionState
 import com.example.jarvix.domain.model.ScreenObservation
 import com.example.jarvix.domain.model.UIAction
 import com.example.jarvix.domain.model.UiTarget
+import com.example.jarvix.domain.planner.AgentPlanner
+import com.example.jarvix.domain.planner.DefaultAgentPlanner
+import com.example.jarvix.domain.planner.ExecutionPlan
+import com.example.jarvix.domain.planner.LlmAgentPlanner
+import com.example.jarvix.domain.planner.LlmRouteDecision
+import com.example.jarvix.domain.planner.PlanStep
+import com.example.jarvix.domain.planner.StepTargetHint
+import com.example.jarvix.domain.provider.AIProviderManager
+import com.example.jarvix.domain.provider.LlmOptions
+import com.example.jarvix.domain.provider.LlmProvider
+import com.example.jarvix.domain.tools.WebSearchTool
+import com.example.jarvix.domain.verification.DefaultVerificationEngine
+import com.example.jarvix.domain.verification.VerificationEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
+
+enum class ChatRole { USER, ASSISTANT, SYSTEM }
+
+data class ChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val role: ChatRole,
+    val text: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+enum class SpokenReplyMode {
+    NONE,
+    FOLLOW_UP_3S,
+    CONFIRMATION_LISTEN
+}
+
+private sealed interface PendingVoiceCall {
+    val aliasKey: String
+    val simHint: String?
+    val callApp: String?
+    val isVideoCall: Boolean
+
+    data class Confirm(
+        val contact: ContactMatch,
+        override val aliasKey: String,
+        override val simHint: String?,
+        override val callApp: String?,
+        override val isVideoCall: Boolean
+    ) : PendingVoiceCall
+
+    data class Disambiguate(
+        val options: List<ContactMatch>,
+        override val aliasKey: String,
+        override val simHint: String?,
+        override val callApp: String?,
+        override val isVideoCall: Boolean
+    ) : PendingVoiceCall
+}
+
+private data class ActiveContextSnapshot(
+    val task: String,
+    val foregroundPackage: String?,
+    val visibleScreenText: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
 
 data class OrchestratorState(
     val currentState: ExecutionState = ExecutionState.CREATED,
     val currentTask: String = "",
     val logMessages: List<String> = emptyList(),
-    val activeAdapterName: String = "None"
+    val chatMessages: List<ChatMessage> = emptyList(),
+    val activeAdapterName: String = "None",
+    val pendingApprovalDescription: String? = null,
+    val streamingResponse: String = "",
+    val currentStepIndex: Int = 0,
+    val totalSteps: Int = 0,
+    val latestSpokenReply: String? = null,
+    val spokenReplyId: Long = 0L,
+    val spokenReplyMode: SpokenReplyMode = SpokenReplyMode.NONE,
+    val isInstantActionReply: Boolean = false
+)
+
+private data class PendingExecution(
+    val task: String,
+    val controller: DeviceController,
+    val plan: ExecutionPlan,
+    val stepIndex: Int,
+    val observationFingerprint: String
 )
 
 class AIOrchestrator(
-    private var deviceController: DeviceController? = null
+    private var deviceController: DeviceController? = null,
+    private val intentClassifier: IntentClassifier = DefaultIntentClassifier(),
+    private var aiProviderManager: AIProviderManager? = null,
+    private var llmProvider: LlmProvider? = null,
+    private var agentPlanner: AgentPlanner = DefaultAgentPlanner(),
+    private var appResolver: AppResolver = PackageManagerAppResolver(),
+    private var autonomyPolicy: AutonomyPolicy = DefaultAutonomyPolicy(),
+    private var memoryRepository: MemoryRepository? = null,
+    private var verificationEngine: VerificationEngine = DefaultVerificationEngine(),
+    private var toolRegistry: ToolRegistry = DefaultToolRegistry()
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(OrchestratorState())
     val state: StateFlow<OrchestratorState> = _state.asStateFlow()
 
-    private var activeJob: Job? = null
+    @Volatile private var activeJob: Job? = null
+    @Volatile private var pendingExecution: PendingExecution? = null
+    @Volatile private var cachedDefaultController: DeviceController? = null
+    @Volatile private var cachedShizukuAdapter: ShizukuDeviceAdapter? = null
+    @Volatile private var systemToolsAdapter: SystemToolsAdapter? = null
+    @Volatile private var communicationToolsAdapter: CommunicationToolsAdapter? = null
+    @Volatile private var callStateMonitor: CallStateMonitor? = null
+    @Volatile private var pendingVoiceCall: PendingVoiceCall? = null
+    @Volatile private var activeContextSnapshot: ActiveContextSnapshot? = null
 
-    fun setDeviceController(controller: DeviceController) {
-        this.deviceController = controller
+    private val conversationHistory = ArrayDeque<Pair<String, String>>()
+
+    fun setDeviceController(controller: DeviceController) { this.deviceController = controller }
+    fun setProviderManager(providerManager: AIProviderManager) { this.aiProviderManager = providerManager }
+    fun setLlmProvider(provider: LlmProvider) { this.llmProvider = provider }
+    fun setAgentPlanner(planner: AgentPlanner) { this.agentPlanner = planner }
+    fun setAppResolver(resolver: AppResolver) { this.appResolver = resolver }
+    fun setAutonomyPolicy(policy: AutonomyPolicy) { this.autonomyPolicy = policy }
+    fun setMemoryRepository(repository: MemoryRepository) { this.memoryRepository = repository }
+    fun setVerificationEngine(engine: VerificationEngine) { this.verificationEngine = engine }
+    fun setToolRegistry(registry: ToolRegistry) { this.toolRegistry = registry }
+    fun setSystemToolsAdapter(adapter: SystemToolsAdapter) { this.systemToolsAdapter = adapter }
+    fun setCommunicationToolsAdapter(adapter: CommunicationToolsAdapter) { this.communicationToolsAdapter = adapter }
+    fun setCallStateMonitor(monitor: CallStateMonitor) { this.callStateMonitor = monitor }
+
+    fun clearChatHistory() {
+        synchronized(conversationHistory) { conversationHistory.clear() }
+        _state.update {
+            it.copy(
+                chatMessages = emptyList(),
+                logMessages = emptyList(),
+                streamingResponse = "",
+                pendingApprovalDescription = null
+            )
+        }
+    }
+
+    private fun appendChatMessage(role: ChatRole, text: String) {
+        if (text.isBlank()) return
+        _state.update { current ->
+            current.copy(
+                chatMessages = (current.chatMessages + ChatMessage(role = role, text = text.trim()))
+                    .takeLast(MAX_CHAT_MESSAGES)
+            )
+        }
     }
 
     private fun getController(): DeviceController {
-        return deviceController ?: ExecutionRouter(
+        deviceController?.let { return it }
+        cachedDefaultController?.let { return it }
+        val shizuku = ShizukuDeviceAdapter().also { cachedShizukuAdapter = it }
+        return ExecutionRouter(
             accessibilityAdapter = AccessibilityDeviceAdapter(),
-            shizukuAdapter = ShizukuDeviceAdapter()
+            shizukuAdapter = shizuku
+        ).also { cachedDefaultController = it }
+    }
+
+    private suspend fun getActiveLlmProvider(): LlmProvider? {
+        llmProvider?.let { return if (it.isAvailable()) it else null }
+        return aiProviderManager?.selectBestAvailableLlmProvider()
+    }
+
+    private fun appendLog(vararg lines: String) {
+        _state.update { current ->
+            current.copy(logMessages = (current.logMessages + lines).takeLast(MAX_LOG_LINES))
+        }
+    }
+
+    private fun emitSpokenReply(
+        reply: String,
+        mode: SpokenReplyMode = SpokenReplyMode.FOLLOW_UP_3S,
+        isInstantToggle: Boolean = false
+    ) {
+        if (reply.isBlank()) return
+        if (callStateMonitor?.isCallActive() == true) return
+        _state.update {
+            it.copy(
+                latestSpokenReply = reply,
+                spokenReplyId = it.spokenReplyId + 1L,
+                spokenReplyMode = mode,
+                isInstantActionReply = isInstantToggle
+            )
+        }
+    }
+
+    private fun updateContextSnapshot(task: String, obs: ScreenObservation?) {
+        if (obs == null || obs.errorCode == ErrorCode.OBSERVATION_UNAVAILABLE) return
+        val summary = obs.elements
+            .mapNotNull { it.text ?: it.contentDescription }
+            .filter { it.isNotBlank() && it != "[REDACTED]" }
+            .distinct()
+            .take(35)
+            .joinToString(" | ")
+            .let { MemoryRepository.redactSensitiveData(it) }
+            .take(1200)
+        activeContextSnapshot = ActiveContextSnapshot(
+            task = task,
+            foregroundPackage = obs.packageName,
+            visibleScreenText = summary,
+            timestampMs = System.currentTimeMillis()
         )
     }
 
     fun submitTask(task: String) {
-        val activeStates = listOf(
+        val trimmedTask = task.trim()
+        if (trimmedTask.isEmpty()) return
+
+        // 0. Handle verbal reply to a pending voice call confirmation / multi-contact disambiguation!
+        val voiceCall = pendingVoiceCall
+        if (voiceCall != null && _state.value.currentState == ExecutionState.WAITING_APPROVAL) {
+            appendChatMessage(ChatRole.USER, trimmedTask)
+            when (val reply = VoiceConfirmationParser.parse(trimmedTask)) {
+                VoiceConfirmationReply.Confirm -> {
+                    if (voiceCall is PendingVoiceCall.Confirm) {
+                        pendingVoiceCall = null
+                        pendingExecution = null
+                        executeResolvedVoiceCall(voiceCall.contact, voiceCall.aliasKey, voiceCall.simHint, voiceCall.callApp, voiceCall.isVideoCall)
+                        return
+                    } else {
+                        val msg = "Please say which number you want to call, like 1 or 2, or say cancel."
+                        appendChatMessage(ChatRole.ASSISTANT, msg)
+                        appendLog(msg)
+                        emitSpokenReply(msg, SpokenReplyMode.CONFIRMATION_LISTEN)
+                        return
+                    }
+                }
+                is VoiceConfirmationReply.SelectIndex -> {
+                    if (voiceCall is PendingVoiceCall.Disambiguate && reply.zeroBasedIndex in voiceCall.options.indices) {
+                        val chosen = voiceCall.options[reply.zeroBasedIndex]
+                        pendingVoiceCall = null
+                        pendingExecution = null
+                        executeResolvedVoiceCall(chosen, voiceCall.aliasKey, voiceCall.simHint, voiceCall.callApp, voiceCall.isVideoCall)
+                        return
+                    } else {
+                        val msg = "That option number isn't valid. Please pick a listed number or say cancel."
+                        appendChatMessage(ChatRole.ASSISTANT, msg)
+                        appendLog(msg)
+                        emitSpokenReply(msg, SpokenReplyMode.CONFIRMATION_LISTEN)
+                        return
+                    }
+                }
+                VoiceConfirmationReply.Cancel -> {
+                    pendingVoiceCall = null
+                    pendingExecution = null
+                    val msg = "Okay, call cancelled."
+                    appendChatMessage(ChatRole.ASSISTANT, msg)
+                    appendLog(msg)
+                    _state.update {
+                        it.copy(
+                            currentState = ExecutionState.CANCELLED,
+                            pendingApprovalDescription = null
+                        )
+                    }
+                    emitSpokenReply(msg, SpokenReplyMode.FOLLOW_UP_3S)
+                    return
+                }
+                VoiceConfirmationReply.Unrecognized -> {
+                    val lower = trimmedTask.lowercase()
+                    val isClearlyNewCommand = lower.startsWith("open ") || lower.startsWith("search ") || lower.startsWith("take ")
+                    if (!isClearlyNewCommand) {
+                        val msg = if (voiceCall is PendingVoiceCall.Confirm) {
+                            "Sorry, I didn't catch that. Say ok to call ${voiceCall.contact.displayName}, or say cancel."
+                        } else {
+                            "Sorry, please say the option number like 1 or 2, or say cancel."
+                        }
+                        appendChatMessage(ChatRole.ASSISTANT, msg)
+                        appendLog(msg)
+                        emitSpokenReply(msg, SpokenReplyMode.CONFIRMATION_LISTEN)
+                        return
+                    } else {
+                        pendingVoiceCall = null
+                        pendingExecution = null
+                    }
+                }
+            }
+        }
+
+        val activeStates = setOf(
             ExecutionState.PLANNING,
             ExecutionState.UNDERSTANDING,
+            ExecutionState.WAITING_APPROVAL,
             ExecutionState.RUNNING,
             ExecutionState.VERIFYING,
             ExecutionState.RECOVERING
         )
-        if (_state.value.currentState in activeStates) {
-            _state.value = _state.value.copy(
-                logMessages = _state.value.logMessages + "A task is already running. Please wait or cancel current task."
-            )
+        val currentlyActive = _state.value.currentState in activeStates
+        if (currentlyActive) {
+            // Allow mid-task read-only questions using live context without aborting the running task!
+            val lower = trimmedTask.lowercase()
+            if (lower == "stop" || lower == "cancel" || lower == "থামো") {
+                appendChatMessage(ChatRole.USER, trimmedTask)
+                cancelTask()
+                return
+            }
+            viewModelScope.launch {
+                val quickIntent = intentClassifier.classify(trimmedTask)
+                if (quickIntent is UserIntent.Conversation) {
+                    appendChatMessage(ChatRole.USER, trimmedTask)
+                    val activeLlm = getActiveLlmProvider()
+                    handleConversation(trimmedTask, quickIntent, activeLlm, isSideChannel = true)
+                } else {
+                    val msg = "A task is already running or awaiting approval. Please wait, approve/reject, or cancel current task."
+                    _state.update { current ->
+                        current.copy(logMessages = (current.logMessages + msg).takeLast(MAX_LOG_LINES))
+                    }
+                }
+            }
             return
         }
 
+        var accepted = false
+        _state.update { current ->
+            if (current.currentState in activeStates) {
+                current.copy(
+                    logMessages = (current.logMessages +
+                        "A task is already running or awaiting approval. Please wait, approve/reject, or cancel current task.")
+                        .takeLast(MAX_LOG_LINES)
+                )
+            } else {
+                accepted = true
+                current.copy(
+                    currentState = ExecutionState.PLANNING,
+                    currentTask = trimmedTask,
+                    pendingApprovalDescription = null,
+                    streamingResponse = "",
+                    currentStepIndex = 0,
+                    totalSteps = 0,
+                    logMessages = listOf("Received task: $trimmedTask", "Step 1: Classifying user intent & planning..."),
+                    chatMessages = (current.chatMessages + ChatMessage(role = ChatRole.USER, text = trimmedTask))
+                        .takeLast(MAX_CHAT_MESSAGES)
+                )
+            }
+        }
+        if (!accepted) return
+        pendingExecution = null
+        pendingVoiceCall = null
+
         activeJob = viewModelScope.launch {
             try {
-                // 1. PLANNING phase
-                _state.value = OrchestratorState(
-                    currentState = ExecutionState.PLANNING,
-                    currentTask = task,
-                    logMessages = listOf("Received task: $task", "Step 1: Planning execution strategy...")
-                )
+                memoryRepository?.recordCheckpoint(trimmedTask, "PLANNING", "Task submitted")
+                val userIntent = intentClassifier.classify(trimmedTask)
+
+                when (userIntent) {
+                    is UserIntent.NeedsClarification -> {
+                        appendChatMessage(ChatRole.ASSISTANT, userIntent.reason)
+                        _state.update { current ->
+                            current.copy(
+                                currentState = ExecutionState.PARTIAL,
+                                logMessages = (current.logMessages + listOf(
+                                    "Intent: Needs Clarification",
+                                    "Reason: ${userIntent.reason}"
+                                )).takeLast(MAX_LOG_LINES)
+                            )
+                        }
+                        memoryRepository?.recordCheckpoint(trimmedTask, "NEEDS_CLARIFICATION", userIntent.reason)
+                        return@launch
+                    }
+
+                    is UserIntent.Conversation -> {
+                        val activeLlm = getActiveLlmProvider()
+                        // If a real non-local LLM is configured, check whether it wants to invoke a device tool!
+                        val lowerTrim = trimmedTask.lowercase().trim()
+                        val obviouslyPlainChat = lowerTrim.endsWith("?") &&
+                            (lowerTrim.startsWith("what ") || lowerTrim.startsWith("who ") ||
+                                lowerTrim.startsWith("why ") || lowerTrim.startsWith("how ") ||
+                                lowerTrim.startsWith("does "))
+                        if (activeLlm != null && !activeLlm.isLocal && !obviouslyPlainChat &&
+                            systemToolsAdapter != null
+                        ) {
+                            val cloudModel = memoryRepository?.systemMemoryDataStore?.cloudModelNameFlow?.firstOrNull()
+                            when (val decision = LlmAgentPlanner.routeWithLlm(trimmedTask, activeLlm, cloudModel)) {
+                                is LlmRouteDecision.ExecutePlan -> {
+                                    appendLog("LLM routed request to tool: ${decision.plan.steps.first().description}")
+                                    val controller = getController()
+                                    val obs = try { controller.observeScreen() } catch (_: Exception) {
+                                        ScreenObservation(emptyList(), 0, 0, 0f, 0, errorCode = ErrorCode.OBSERVATION_UNAVAILABLE)
+                                    }
+                                    updateContextSnapshot(trimmedTask, obs)
+                                    executeRemainingSteps(trimmedTask, controller, decision.plan, 0, obs, false)
+                                    return@launch
+                                }
+                                LlmRouteDecision.AnswerAsConversation -> Unit
+                            }
+                        }
+                        handleConversation(trimmedTask, userIntent, activeLlm)
+                        return@launch
+                    }
+
+                    is UserIntent.DeviceTask -> {
+                        appendLog("Intent: DeviceTask (${userIntent.actionHint ?: trimmedTask})")
+                        memoryRepository?.recordCheckpoint(trimmedTask, "DEVICE_TASK", userIntent.actionHint ?: trimmedTask)
+                    }
+                }
 
                 val controller = getController()
                 val adapterName = (controller as? ExecutionRouter)?.getActiveAdapter()?.javaClass?.simpleName
-                    ?: controller.javaClass.simpleName
-                _state.value = _state.value.copy(activeAdapterName = adapterName)
-
-                // 2. UNDERSTANDING / OBSERVE phase
-                _state.value = _state.value.copy(
-                    currentState = ExecutionState.UNDERSTANDING,
-                    logMessages = _state.value.logMessages + "Step 2: Observing screen state via ExecutionRouter ($adapterName)..."
-                )
+                    ?: if (controller is ExecutionRouter) "None Available" else controller.javaClass.simpleName
+                _state.update {
+                    it.copy(
+                        activeAdapterName = adapterName,
+                        currentState = ExecutionState.UNDERSTANDING,
+                        logMessages = (it.logMessages + "Step 2: Observing screen state via ExecutionRouter ($adapterName)...")
+                            .takeLast(MAX_LOG_LINES)
+                    )
+                }
 
                 val screenObs: ScreenObservation = controller.observeScreen()
-                val elementCount = screenObs.elements.size
-                _state.value = _state.value.copy(
-                    logMessages = _state.value.logMessages + "Captured screen observation: $elementCount UI elements detected."
-                )
+                updateContextSnapshot(trimmedTask, screenObs)
+                appendLog("Captured screen observation: ${screenObs.elements.size} UI elements detected.")
 
-                // Determine action based on task intent
-                val actionToExecute: UIAction = determineActionFromTask(task, screenObs)
-
-                // 3. EXECUTE / RUNNING phase
-                _state.value = _state.value.copy(
-                    currentState = ExecutionState.RUNNING,
-                    logMessages = _state.value.logMessages + "Step 3: Executing action -> ${formatAction(actionToExecute)}"
-                )
-
-                val actionResult: ActionResult = controller.executeAction(actionToExecute)
-                _state.value = _state.value.copy(
-                    logMessages = _state.value.logMessages + "Action result status: ${actionResult.status}, errorCode: ${actionResult.errorCode}"
-                )
-
-                if (actionResult.status == ExecutionState.FAILED) {
-                    _state.value = _state.value.copy(
-                        currentState = ExecutionState.FAILED,
-                        logMessages = _state.value.logMessages + "Task execution failed at step 3 with error ${actionResult.errorCode}."
-                    )
+                val executionPlan: ExecutionPlan = agentPlanner.createPlan(trimmedTask, screenObs, appResolver)
+                if (!executionPlan.isExecutable || executionPlan.steps.isEmpty()) {
+                    val reason = executionPlan.invalidReason ?: "TARGET_NOT_FOUND"
+                    val friendlyErr = "Sorry, I couldn't plan '$trimmedTask' ($reason)."
+                    appendChatMessage(ChatRole.ASSISTANT, friendlyErr)
+                    _state.update { current ->
+                        current.copy(
+                            currentState = ExecutionState.FAILED,
+                            logMessages = (current.logMessages + "Task execution failed: plan generation failed ($reason).")
+                                .takeLast(MAX_LOG_LINES)
+                        )
+                    }
+                    emitSpokenReply(friendlyErr, SpokenReplyMode.FOLLOW_UP_3S)
+                    memoryRepository?.recordCheckpoint(trimmedTask, "FAILED", "Plan generation failed ($reason)")
                     return@launch
                 }
 
-                // 4. VERIFYING phase
-                _state.value = _state.value.copy(
-                    currentState = ExecutionState.VERIFYING,
-                    logMessages = _state.value.logMessages + "Step 4: Verifying execution state & screen stability..."
-                )
+                _state.update { current ->
+                    current.copy(
+                        totalSteps = executionPlan.steps.size,
+                        currentStepIndex = 0,
+                        logMessages = (current.logMessages +
+                            "Generated structured plan with ${executionPlan.steps.size} step(s), overall risk: ${executionPlan.overallRisk}")
+                            .takeLast(MAX_LOG_LINES)
+                    )
+                }
+                for (step in executionPlan.steps) {
+                    memoryRepository?.recordPlanStep(step.stepId, step.description, "PENDING")
+                }
 
-                val postObservation = controller.observeScreen()
-                val isStable = controller.waitForStableScreen(2000L)
-
-                _state.value = _state.value.copy(
-                    logMessages = _state.value.logMessages + "Post-observation: ${postObservation.elements.size} elements. Screen stable: $isStable."
-                )
-
-                // Final state transition
-                _state.value = _state.value.copy(
-                    currentState = ExecutionState.COMPLETED,
-                    logMessages = _state.value.logMessages + "Task completed successfully."
-                )
+                executeRemainingSteps(trimmedTask, controller, executionPlan, 0, screenObs, false)
             } catch (e: Exception) {
-                _state.value = _state.value.copy(
-                    currentState = ExecutionState.FAILED,
-                    logMessages = _state.value.logMessages + "Task failed with exception: ${e.message}"
+                if (e is CancellationException) throw e
+                val errMsg = "Task failed with exception: ${e.message}"
+                appendChatMessage(ChatRole.ASSISTANT, errMsg)
+                _state.update { current ->
+                    current.copy(
+                        currentState = ExecutionState.FAILED,
+                        pendingApprovalDescription = null,
+                        streamingResponse = "",
+                        logMessages = (current.logMessages + errMsg)
+                            .takeLast(MAX_LOG_LINES)
+                    )
+                }
+            }
+        }
+    }
+
+    private fun executeResolvedVoiceCall(
+        contact: ContactMatch,
+        aliasKey: String,
+        simHint: String?,
+        callApp: String?,
+        isVideoCall: Boolean
+    ) {
+        val commTools = communicationToolsAdapter ?: return
+        activeJob = viewModelScope.launch {
+            val (res, msg) = if (!callApp.isNullOrBlank()) {
+                commTools.placeVoipOrVideoCall(contact, callApp, isVideoCall, appResolver)
+            } else if (isVideoCall) {
+                commTools.placeVoipOrVideoCall(contact, "whatsapp", true, appResolver)
+            } else {
+                commTools.placeCallToMatch(contact, simHint)
+            }
+            if (res.status == ExecutionState.COMPLETED) {
+                val channel = when {
+                    !callApp.isNullOrBlank() -> callApp
+                    isVideoCall -> "whatsapp"
+                    else -> "sim"
+                }
+                memoryRepository?.savePreferredContact(
+                    alias = aliasKey,
+                    displayName = contact.displayName,
+                    phoneNumber = contact.phoneNumber,
+                    channel = channel,
+                    simHint = simHint
                 )
             }
+            appendLog("Action result status: ${res.status}, errorCode: ${res.errorCode}", "Response: $msg")
+            appendChatMessage(ChatRole.ASSISTANT, msg)
+            _state.update {
+                it.copy(
+                    currentState = if (res.status == ExecutionState.COMPLETED) ExecutionState.COMPLETED else ExecutionState.FAILED,
+                    pendingApprovalDescription = null
+                )
+            }
+            // Don't re-open follow-up mic if the call actually started!
+            val replyMode = if (res.status == ExecutionState.COMPLETED) SpokenReplyMode.NONE else SpokenReplyMode.FOLLOW_UP_3S
+            emitSpokenReply(msg, replyMode)
+        }
+    }
+
+    private suspend fun handleConversation(
+        task: String,
+        userIntent: UserIntent.Conversation,
+        activeLlm: LlmProvider?,
+        isSideChannel: Boolean = false
+    ) {
+        memoryRepository?.recordCheckpoint(task, "CONVERSATION", "Intent classified as Conversation")
+        if (activeLlm != null) {
+            val cloudModelName = memoryRepository?.systemMemoryDataStore?.cloudModelNameFlow?.firstOrNull()
+            val ctxSnapshot = activeContextSnapshot?.takeIf {
+                (System.currentTimeMillis() - it.timestampMs) < 5 * 60 * 1000L
+            }
+            val systemPrompt = buildString {
+                appendLine("You are JarviX, a helpful bilingual Android AI assistant.")
+                if (ctxSnapshot != null) {
+                    appendLine("Active context:")
+                    appendLine("- Recent/current task: ${ctxSnapshot.task}")
+                    ctxSnapshot.foregroundPackage?.let { appendLine("- Active app package: $it") }
+                    if (ctxSnapshot.visibleScreenText.isNotBlank()) {
+                        appendLine("- Visible screen text (redacted): ${ctxSnapshot.visibleScreenText}")
+                    }
+                }
+                if (conversationHistory.isNotEmpty()) {
+                    appendLine("Recent conversation:")
+                    conversationHistory.toList().takeLast(4).forEach { (q, a) ->
+                        appendLine("User: $q\nAssistant: ${a.take(250)}")
+                    }
+                }
+            }.trim()
+            val llmOptions = LlmOptions(
+                modelName = cloudModelName?.takeIf { it.isNotBlank() },
+                systemInstruction = systemPrompt
+            )
+            appendLog("Intent: Conversation", "Generating streaming LLM response via ${activeLlm.getProviderName()}...")
+
+            val responseBuilder = StringBuilder()
+            try {
+                activeLlm.generateResponseStream(task, llmOptions).collect { chunk ->
+                    responseBuilder.append(chunk.text)
+                    _state.update { it.copy(streamingResponse = responseBuilder.toString()) }
+                }
+                val finalResponse = responseBuilder.toString().ifBlank {
+                    "Received empty response from ${activeLlm.getProviderName()}."
+                }
+                recordConversationTurn(task, finalResponse)
+                appendChatMessage(ChatRole.ASSISTANT, finalResponse)
+                _state.update { current ->
+                    current.copy(
+                        currentState = if (isSideChannel) current.currentState else ExecutionState.COMPLETED,
+                        streamingResponse = "",
+                        logMessages = (current.logMessages + "Response: $finalResponse").takeLast(MAX_LOG_LINES)
+                    )
+                }
+                emitSpokenReply(finalResponse, SpokenReplyMode.FOLLOW_UP_3S)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val errMsg = "LLM provider '${activeLlm.getProviderName()}' failed: ${e.message ?: "Unknown error"}"
+                appendChatMessage(ChatRole.ASSISTANT, errMsg)
+                _state.update { current ->
+                    current.copy(
+                        currentState = if (isSideChannel) current.currentState else ExecutionState.FAILED,
+                        streamingResponse = "",
+                        logMessages = (current.logMessages + errMsg).takeLast(MAX_LOG_LINES)
+                    )
+                }
+            }
+        } else {
+            val fallbackResponse = userIntent.response ?: DefaultIntentClassifier.NO_PROVIDER_MESSAGE
+            appendChatMessage(ChatRole.ASSISTANT, fallbackResponse)
+            _state.update { current ->
+                current.copy(
+                    currentState = if (isSideChannel) current.currentState else ExecutionState.COMPLETED,
+                    logMessages = (current.logMessages + listOf(
+                        "Intent: Conversation",
+                        "Response: $fallbackResponse"
+                    )).takeLast(MAX_LOG_LINES)
+                )
+            }
+            emitSpokenReply(fallbackResponse, SpokenReplyMode.FOLLOW_UP_3S)
+        }
+    }
+
+    private fun recordConversationTurn(userText: String, assistantText: String) {
+        synchronized(conversationHistory) {
+            conversationHistory.addLast(userText to assistantText)
+            while (conversationHistory.size > 6) conversationHistory.removeFirst()
+        }
+    }
+
+    fun approvePendingTask() {
+        val voiceCall = pendingVoiceCall
+        if (voiceCall is PendingVoiceCall.Confirm) {
+            pendingVoiceCall = null
+            pendingExecution = null
+            executeResolvedVoiceCall(voiceCall.contact, voiceCall.aliasKey, voiceCall.simHint, voiceCall.callApp, voiceCall.isVideoCall)
+            return
+        }
+        val pending = pendingExecution ?: return
+        if (_state.value.currentState != ExecutionState.WAITING_APPROVAL) return
+        pendingExecution = null
+
+        activeJob = viewModelScope.launch {
+            try {
+                _state.update {
+                    it.copy(
+                        pendingApprovalDescription = null,
+                        logMessages = (it.logMessages + "User approved action. Re-observing screen before resuming...")
+                            .takeLast(MAX_LOG_LINES)
+                    )
+                }
+                val freshObs = pending.controller.observeScreen()
+                executeRemainingSteps(pending.task, pending.controller, pending.plan, pending.stepIndex, freshObs, true)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _state.update {
+                    it.copy(
+                        currentState = ExecutionState.FAILED,
+                        pendingApprovalDescription = null,
+                        logMessages = (it.logMessages + "Task failed with exception: ${e.message}").takeLast(MAX_LOG_LINES)
+                    )
+                }
+            }
+        }
+    }
+
+    fun rejectPendingTask() {
+        val hadVoiceCall = pendingVoiceCall != null
+        pendingVoiceCall = null
+        val pending = pendingExecution
+        if (!hadVoiceCall && pending == null) return
+        if (_state.value.currentState != ExecutionState.WAITING_APPROVAL) return
+        pendingExecution = null
+        appendChatMessage(ChatRole.ASSISTANT, "Action cancelled.")
+        _state.update {
+            it.copy(
+                currentState = ExecutionState.CANCELLED,
+                pendingApprovalDescription = null,
+                logMessages = (it.logMessages + "User rejected high-risk action. Task cancelled.").takeLast(MAX_LOG_LINES)
+            )
+        }
+    }
+
+    private suspend fun executeRemainingSteps(
+        task: String,
+        controller: DeviceController,
+        executionPlan: ExecutionPlan,
+        startIndex: Int,
+        initialObs: ScreenObservation,
+        skipApprovalForFirst: Boolean
+    ) {
+        var currentObs = initialObs
+
+        for (i in startIndex until executionPlan.steps.size) {
+            val step = executionPlan.steps[i]
+            val traceId = UUID.randomUUID().toString().take(8)
+            val resolvedAction = resolveActionTarget(step, currentObs)
+
+            val tool = Tool(
+                name = resolvedAction.javaClass.simpleName,
+                description = step.description,
+                riskLevel = step.riskLevel
+            )
+            if (toolRegistry.getToolByName(tool.name) == null) toolRegistry.registerTool(tool)
+
+            if (!autonomyPolicy.canExecuteTool(tool)) {
+                _state.update {
+                    it.copy(
+                        currentState = ExecutionState.FAILED,
+                        logMessages = (it.logMessages + "Policy denied tool '${tool.name}' at step ${step.stepId}.").takeLast(MAX_LOG_LINES)
+                    )
+                }
+                return
+            }
+
+            // Smart Voice-Driven Call Confirmation, Multi-Contact Disambiguation & Preferred Contact Memory!
+            val callMode = memoryRepository?.systemMemoryDataStore?.callConfirmationModeFlow?.firstOrNull()
+                ?.let { CallConfirmationMode.fromKey(it) } ?: CallConfirmationMode.CONFIRM_BEFORE_CALL
+            if (resolvedAction is UIAction.PlaceCall && communicationToolsAdapter != null && !(skipApprovalForFirst && i == startIndex)) {
+                val commTools = communicationToolsAdapter!!
+                val aliasKey = resolvedAction.contactOrNumber.lowercase().trim()
+                val matches = commTools.resolveContacts(resolvedAction.contactOrNumber)
+                if (matches.isEmpty()) {
+                    val errMsg = if (!commTools.hasContactsPermission()) {
+                        "Contacts permission is required to call '${resolvedAction.contactOrNumber}'. Please grant Contacts permission in Settings."
+                    } else {
+                        "Could not find any contact matching '${resolvedAction.contactOrNumber}'."
+                    }
+                    appendLog("Response: $errMsg")
+                    appendChatMessage(ChatRole.ASSISTANT, errMsg)
+                    _state.update { it.copy(currentState = ExecutionState.FAILED, pendingApprovalDescription = null) }
+                    emitSpokenReply(errMsg, SpokenReplyMode.FOLLOW_UP_3S)
+                    return
+                }
+                val preferred = memoryRepository?.getPreferredContact(aliasKey)
+                val preferredMatch = preferred?.let { pref ->
+                    val prefDigits = pref.phoneNumber.filter { it.isDigit() }.takeLast(10)
+                    matches.firstOrNull { it.phoneNumber.filter { d -> d.isDigit() }.takeLast(10) == prefDigits }
+                }
+                val chosenApp = resolvedAction.callApp ?: preferred?.lastUsedChannel?.takeIf { it != "sim" && resolvedAction.isVideoCall }
+                val effectiveSim = resolvedAction.simHint ?: preferred?.lastSimHint
+                val actionWord = if (resolvedAction.isVideoCall) "video call" else "call"
+                val viaWord = when {
+                    !chosenApp.isNullOrBlank() -> " on $chosenApp"
+                    !effectiveSim.isNullOrBlank() -> " via $effectiveSim"
+                    else -> ""
+                }
+
+                when {
+                    // Single match or remembered preferred contact
+                    preferredMatch != null || matches.size == 1 -> {
+                        val targetContact = preferredMatch ?: matches.first()
+                        if (callMode == CallConfirmationMode.DIRECT_CALL) {
+                            executeResolvedVoiceCall(targetContact, aliasKey, effectiveSim, chosenApp, resolvedAction.isVideoCall)
+                            return
+                        }
+                        val numHint = VoiceConfirmationParser.formatSpokenNumberHint(targetContact.phoneNumber)
+                        val prompt = "Should I $actionWord ${targetContact.displayName}, $numHint$viaWord? Say ok to call or cancel."
+                        pendingVoiceCall = PendingVoiceCall.Confirm(targetContact, aliasKey, effectiveSim, chosenApp, resolvedAction.isVideoCall)
+                        appendLog("Voice confirmation: $prompt")
+                        appendChatMessage(ChatRole.ASSISTANT, prompt)
+                        _state.update {
+                            it.copy(
+                                currentState = ExecutionState.WAITING_APPROVAL,
+                                currentStepIndex = i + 1,
+                                pendingApprovalDescription = prompt
+                            )
+                        }
+                        emitSpokenReply(prompt, SpokenReplyMode.CONFIRMATION_LISTEN)
+                        return
+                    }
+                    // Multiple contacts match and no preferred choice saved yet
+                    else -> {
+                        val shown = matches.take(4)
+                        val optionsText = shown.mapIndexed { idx, c ->
+                            "${idx + 1}: ${c.displayName} (${c.typeLabel}, ${VoiceConfirmationParser.formatSpokenNumberHint(c.phoneNumber)})"
+                        }.joinToString(". ")
+                        val prompt = "I found ${shown.size} contacts for ${resolvedAction.contactOrNumber}. $optionsText. Which one should I $actionWord?"
+                        pendingVoiceCall = PendingVoiceCall.Disambiguate(shown, aliasKey, effectiveSim, chosenApp, resolvedAction.isVideoCall)
+                        appendLog("Voice disambiguation: $prompt")
+                        appendChatMessage(ChatRole.ASSISTANT, prompt)
+                        _state.update {
+                            it.copy(
+                                currentState = ExecutionState.WAITING_APPROVAL,
+                                currentStepIndex = i + 1,
+                                pendingApprovalDescription = prompt
+                            )
+                        }
+                        emitSpokenReply(prompt, SpokenReplyMode.CONFIRMATION_LISTEN)
+                        return
+                    }
+                }
+            }
+
+            val needsApproval = if (resolvedAction is UIAction.PlaceCall) {
+                callMode == CallConfirmationMode.CONFIRM_BEFORE_CALL
+            } else {
+                autonomyPolicy.shouldRequireUserApproval(tool) || step.requiresUserApproval
+            }
+
+            val shouldSkipApproval = skipApprovalForFirst && i == startIndex
+            if (!shouldSkipApproval && needsApproval) {
+                pendingExecution = PendingExecution(task, controller, executionPlan, i, currentObs.computeFingerprint())
+                val approveMsg = "Approval required: ${step.description}. Say ok or tap Approve."
+                appendChatMessage(ChatRole.ASSISTANT, approveMsg)
+                _state.update {
+                    it.copy(
+                        currentState = ExecutionState.WAITING_APPROVAL,
+                        currentStepIndex = i + 1,
+                        pendingApprovalDescription = "${step.description} (Risk: ${step.riskLevel})",
+                        logMessages = (it.logMessages +
+                            "High-risk action requires user approval: ${step.description} (Risk: ${step.riskLevel}, Mode: ${autonomyPolicy.getMode()})")
+                            .takeLast(MAX_LOG_LINES)
+                    )
+                }
+                emitSpokenReply(approveMsg, SpokenReplyMode.CONFIRMATION_LISTEN)
+                return
+            }
+
+            val precheck = verificationEngine.verifyPrecondition(step, currentObs)
+            if (!precheck.verified && !isNativeInstantAction(resolvedAction)) {
+                if (step.isOptional) {
+                    appendLog("Skipping optional step ${step.stepId} (${step.description}): ${precheck.reason}")
+                    continue
+                }
+                _state.update {
+                    it.copy(
+                        currentState = ExecutionState.FAILED,
+                        logMessages = (it.logMessages + "Task execution failed at step ${step.stepId}: TARGET_NOT_FOUND (${precheck.reason}).")
+                            .takeLast(MAX_LOG_LINES)
+                    )
+                }
+                return
+            }
+
+            _state.update {
+                it.copy(
+                    currentState = ExecutionState.RUNNING,
+                    currentStepIndex = i + 1,
+                    pendingApprovalDescription = null,
+                    logMessages = (it.logMessages +
+                        "Step ${step.stepId}/${executionPlan.steps.size} [$traceId]: Executing -> ${formatAction(resolvedAction)}")
+                        .takeLast(MAX_LOG_LINES)
+                )
+            }
+
+            val (actionResult, toolMessage) = executeNativeOrControllerAction(resolvedAction, controller, currentObs, traceId)
+            appendLog("Action result status: ${actionResult.status}, errorCode: ${actionResult.errorCode}")
+            if (!toolMessage.isNullOrBlank()) {
+                appendLog("Response: $toolMessage")
+                appendChatMessage(ChatRole.ASSISTANT, toolMessage)
+                val isBriefToggle = resolvedAction is UIAction.ToggleFlashlight ||
+                    resolvedAction is UIAction.AdjustVolume ||
+                    resolvedAction is UIAction.TakeScreenshot ||
+                    resolvedAction is UIAction.SystemGlobal
+                emitSpokenReply(toolMessage, SpokenReplyMode.FOLLOW_UP_3S, isInstantToggle = isBriefToggle)
+            }
+
+            if (actionResult.status != ExecutionState.COMPLETED) {
+                if (step.isOptional) {
+                    appendLog("Optional step ${step.stepId} skipped (${actionResult.errorCode}).")
+                    continue
+                }
+                val finalState = if (actionResult.status == ExecutionState.CANCELLED) ExecutionState.CANCELLED else ExecutionState.FAILED
+                _state.update {
+                    it.copy(
+                        currentState = finalState,
+                        logMessages = (it.logMessages +
+                            "Task execution failed at step ${step.stepId} with status=${actionResult.status}, error=${actionResult.errorCode}.")
+                            .takeLast(MAX_LOG_LINES)
+                    )
+                }
+                return
+            }
+
+            // Skip screen-stability verification for instant native actions (flashlight, web search, read screen, etc.)
+            if (isNativeInstantAction(resolvedAction)) {
+                memoryRepository?.recordPlanStep(step.stepId, step.description, "COMPLETED")
+                continue
+            }
+
+            _state.update {
+                it.copy(
+                    currentState = ExecutionState.VERIFYING,
+                    logMessages = (it.logMessages + "Step ${step.stepId}: Waiting for screen stability & verifying...")
+                        .takeLast(MAX_LOG_LINES)
+                )
+            }
+            if (step.settleDelayMs > 0L) delay(step.settleDelayMs)
+            val isStable = controller.waitForStableScreen(2500L)
+            val postObservation = controller.observeScreen()
+            updateContextSnapshot(task, postObservation)
+
+            val verification = verificationEngine.verifyPostcondition(step, currentObs, postObservation, actionResult)
+            appendLog("Post-observation: ${postObservation.elements.size} elements. Stable: $isStable. Verified: ${verification.verified} (${verification.reason})")
+
+            if (!verification.verified) {
+                if (step.isOptional) {
+                    currentObs = postObservation
+                    continue
+                }
+                _state.update {
+                    it.copy(
+                        currentState = ExecutionState.FAILED,
+                        logMessages = (it.logMessages + "Task execution failed: postcondition verification failed (${verification.reason}).")
+                            .takeLast(MAX_LOG_LINES)
+                    )
+                }
+                return
+            }
+            memoryRepository?.recordPlanStep(step.stepId, step.description, "COMPLETED")
+            currentObs = postObservation
+        }
+
+        if (executionPlan.steps.none { isNativeInstantAction(it.action) }) {
+            appendChatMessage(ChatRole.ASSISTANT, "Done: $task")
+            emitSpokenReply("Done.", SpokenReplyMode.FOLLOW_UP_3S, isInstantToggle = true)
+        }
+        _state.update {
+            it.copy(
+                currentState = ExecutionState.COMPLETED,
+                pendingApprovalDescription = null,
+                logMessages = (it.logMessages + "Task completed successfully.").takeLast(MAX_LOG_LINES)
+            )
+        }
+        memoryRepository?.recordCheckpoint(task, "COMPLETED", "Task completed successfully")
+    }
+
+    private fun isNativeInstantAction(action: UIAction): Boolean = when (action) {
+        is UIAction.ToggleFlashlight,
+        is UIAction.AdjustVolume,
+        is UIAction.SetAlarm,
+        is UIAction.SetTimer,
+        is UIAction.OpenSettingsPanel,
+        is UIAction.PlaceCall,
+        is UIAction.SendSms,
+        is UIAction.SendWhatsAppMessage,
+        is UIAction.OpenMapsNavigation,
+        is UIAction.InAppWebSearch,
+        is UIAction.ReadActiveScreen,
+        is UIAction.TakeScreenshot,
+        is UIAction.SystemGlobal,
+        is UIAction.SearchInApp -> true
+        else -> false
+    }
+
+    private suspend fun executeNativeOrControllerAction(
+        action: UIAction,
+        controller: DeviceController,
+        currentObs: ScreenObservation,
+        traceId: String
+    ): Pair<ActionResult, String?> {
+        val sysTools = systemToolsAdapter
+        val commTools = communicationToolsAdapter
+        return when (action) {
+            is UIAction.TakeScreenshot -> {
+                val res = controller.takeScreenshot()
+                val msg = if (res.status == ExecutionState.COMPLETED) "Screenshot captured." else "Could not take screenshot (${res.errorCode}). Ensure Accessibility Service is enabled."
+                res.copy(traceId = traceId) to msg
+            }
+            is UIAction.SystemGlobal -> {
+                val res = controller.performSystemGlobal(action.action)
+                res.copy(traceId = traceId) to if (res.status == ExecutionState.COMPLETED) "Performed ${action.action}." else "Could not perform ${action.action}."
+            }
+            is UIAction.ToggleFlashlight -> {
+                if (sysTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "System tools unavailable."
+                val (res, msg) = sysTools.toggleFlashlight(action.enabled)
+                res.copy(traceId = traceId) to msg
+            }
+            is UIAction.AdjustVolume -> {
+                if (sysTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "System tools unavailable."
+                val (res, msg) = sysTools.adjustVolume(action.direction, action.stream)
+                res.copy(traceId = traceId) to msg
+            }
+            is UIAction.SetAlarm -> {
+                if (sysTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "System tools unavailable."
+                val (res, msg) = sysTools.setAlarm(action.hour, action.minute, action.label)
+                res.copy(traceId = traceId) to msg
+            }
+            is UIAction.SetTimer -> {
+                if (sysTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "System tools unavailable."
+                val (res, msg) = sysTools.setTimer(action.seconds, action.label)
+                res.copy(traceId = traceId) to msg
+            }
+            is UIAction.OpenSettingsPanel -> {
+                if (sysTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "System tools unavailable."
+                val (res, msg) = sysTools.openSettingsPanel(action.panel)
+                res.copy(traceId = traceId) to msg
+            }
+            is UIAction.OpenMapsNavigation -> {
+                if (sysTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "System tools unavailable."
+                val (res, msg) = sysTools.openMapsNavigation(action.destination)
+                res.copy(traceId = traceId) to msg
+            }
+            is UIAction.PlaceCall -> {
+                if (commTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "Communication tools unavailable."
+                val (res, msg) = if (!action.callApp.isNullOrBlank()) {
+                    val match = commTools.resolveContact(action.contactOrNumber)
+                        ?: return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND, traceId = traceId) to
+                            "Could not find a contact matching '${action.contactOrNumber}'."
+                    commTools.placeVoipOrVideoCall(match, action.callApp, action.isVideoCall, appResolver)
+                } else {
+                    commTools.placeCall(action.contactOrNumber, action.simHint)
+                }
+                res.copy(traceId = traceId) to msg
+            }
+            is UIAction.SendSms -> {
+                if (commTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "Communication tools unavailable."
+                val (res, msg) = commTools.sendSms(action.contactOrNumber, action.message)
+                res.copy(traceId = traceId) to msg
+            }
+            is UIAction.SendWhatsAppMessage -> {
+                if (commTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "Communication tools unavailable."
+                val (res, msg, _) = commTools.openWhatsAppMessage(action.contact, action.message, appResolver)
+                res.copy(traceId = traceId) to msg
+            }
+            is UIAction.SearchInApp -> {
+                if (sysTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "System tools unavailable."
+                val (res, msg, _) = sysTools.launchAppWithSearch(action.appNameOrPackage, action.query, appResolver)
+                res.copy(traceId = traceId) to msg
+            }
+            is UIAction.InAppWebSearch -> {
+                val engineKey = memoryRepository?.systemMemoryDataStore?.defaultSearchEngineFlow?.firstOrNull()
+                val engine = SearchEngine.fromKey(engineKey)
+                appendLog("Searching '${action.query}' in-app using ${engine.label}...")
+                val searchResult = WebSearchTool.search(action.query, engine)
+                val activeLlm = getActiveLlmProvider()
+                val contextText = buildString {
+                    if (searchResult.summary.isNotBlank()) appendLine(searchResult.summary)
+                    searchResult.snippets.take(3).forEach { appendLine("- $it") }
+                    searchResult.sourceUrl?.let { appendLine("Source: $it") }
+                }
+                val finalAnswer = if (activeLlm != null && !activeLlm.isLocal && contextText.isNotBlank()) {
+                    try {
+                        activeLlm.generateResponse(
+                            prompt = "Question: ${action.query}\n\nSearch Results (${engine.label}):\n$contextText\n\nAnswer concisely and invite follow-up discussion.",
+                            options = LlmOptions(temperature = 0.4f, modelName = memoryRepository?.systemMemoryDataStore?.cloudModelNameFlow?.firstOrNull())
+                        )
+                    } catch (_: Exception) {
+                        contextText.ifBlank { "No instant results found for '${action.query}' on ${engine.label}." }
+                    }
+                } else {
+                    contextText.ifBlank { "No instant results found for '${action.query}' on ${engine.label}." }
+                }
+                recordConversationTurn(action.query, finalAnswer)
+                ActionResult(ExecutionState.COMPLETED, traceId = traceId) to finalAnswer
+            }
+            is UIAction.ReadActiveScreen -> {
+                val screenText = currentObs.elements
+                    .mapNotNull { it.text ?: it.contentDescription }
+                    .filter { it.isNotBlank() && it != "[REDACTED]" }
+                    .distinct()
+                    .take(40)
+                    .joinToString("\n")
+                if (screenText.isBlank()) {
+                    return ActionResult(ExecutionState.FAILED, ErrorCode.OBSERVATION_UNAVAILABLE, traceId = traceId) to
+                        "No readable text detected on screen."
+                }
+                val activeLlm = getActiveLlmProvider()
+                val reply = if (activeLlm != null && !activeLlm.isLocal) {
+                    try {
+                        activeLlm.generateResponse(
+                            prompt = "Summarize the key text visible on my Android screen:\n$screenText",
+                            options = LlmOptions(temperature = 0.3f, modelName = memoryRepository?.systemMemoryDataStore?.cloudModelNameFlow?.firstOrNull())
+                        )
+                    } catch (_: Exception) {
+                        screenText.take(600)
+                    }
+                } else {
+                    screenText.take(600)
+                }
+                recordConversationTurn("Read active screen", reply)
+                ActionResult(ExecutionState.COMPLETED, traceId = traceId) to reply
+            }
+            else -> {
+                val res = controller.executeAction(action).let { r -> if (r.traceId.isBlank()) r.copy(traceId = traceId) else r }
+                res to null
+            }
+        }
+    }
+
+    private fun resolveActionTarget(step: PlanStep, liveObs: ScreenObservation): UIAction {
+        val action = step.action
+        if (action is UIAction.LaunchTarget) {
+            return UIAction.LaunchTarget(appResolver.resolvePackageName(action.packageName) ?: action.packageName)
+        }
+        val hint = step.targetHint ?: return action
+        if (liveObs.elements.isEmpty()) return action
+
+        return when (hint) {
+            StepTargetHint.FIRST_VIDEO_RESULT -> if (action is UIAction.Tap) {
+                val query = action.target.text ?: action.target.contentDescription.orEmpty()
+                val bestVideo = liveObs.elements.firstOrNull { elem ->
+                    elem.isVisible && elem.isEnabled && elem.isClickable && !elem.bounds.isEmpty &&
+                        elem.bounds.top > liveObs.screenHeight * 0.14 && elem.bounds.height() > 140 &&
+                        elem.bounds.width() > liveObs.screenWidth * 0.5 &&
+                        elem.contentDescription?.contains("Ad", ignoreCase = true) != true &&
+                        (query.isBlank() ||
+                            elem.contentDescription?.contains(query, ignoreCase = true) == true ||
+                            elem.text?.contains(query, ignoreCase = true) == true ||
+                            elem.contentDescription?.contains("minutes", ignoreCase = true) == true)
+                }
+                if (bestVideo != null) action.copy(target = UiTarget(bestVideo.text, bestVideo.viewIdResourceName, bestVideo.contentDescription, bounds = bestVideo.bounds)) else action
+            } else action
+
+            StepTargetHint.SEARCH_INPUT_FIELD -> if (action is UIAction.InputText) {
+                val editable = liveObs.elements.firstOrNull { it.isVisible && it.isEnabled && it.isEditable && it.isFocused }
+                    ?: liveObs.elements.firstOrNull { it.isVisible && it.isEnabled && it.isEditable }
+                if (editable != null) action.copy(target = UiTarget(viewIdResourceName = editable.viewIdResourceName, contentDescription = editable.contentDescription, bounds = editable.bounds)) else action
+            } else action
+
+            StepTargetHint.YOUTUBE_SEARCH_BUTTON,
+            StepTargetHint.GENERIC_SEARCH_BUTTON,
+            StepTargetHint.CAMERA_PHOTO_MODE,
+            StepTargetHint.CAMERA_SHUTTER_BUTTON,
+            StepTargetHint.CAMERA_VIDEO_MODE,
+            StepTargetHint.CAMERA_RECORD_BUTTON -> if (action is UIAction.Tap) {
+                val labels = action.target.allCandidateLabels()
+                val matched = liveObs.elements.firstOrNull { elem ->
+                    elem.isVisible && elem.isEnabled && (
+                        (action.target.viewIdResourceName != null && elem.viewIdResourceName?.contains(action.target.viewIdResourceName, ignoreCase = true) == true) ||
+                            labels.any { label ->
+                                elem.contentDescription?.contains(label, ignoreCase = true) == true ||
+                                    elem.text?.contains(label, ignoreCase = true) == true
+                            }
+                        )
+                }
+                if (matched != null) action.copy(target = action.target.copy(text = matched.text ?: action.target.text, contentDescription = matched.contentDescription ?: action.target.contentDescription, viewIdResourceName = matched.viewIdResourceName ?: action.target.viewIdResourceName, bounds = matched.bounds)) else action
+            } else action
         }
     }
 
     fun cancelTask() {
-        if (activeJob?.isActive == true) {
+        val isWaitingApproval = _state.value.currentState == ExecutionState.WAITING_APPROVAL
+        if (activeJob?.isActive == true || isWaitingApproval) {
+            val currentTask = _state.value.currentTask
+            pendingExecution = null
+            pendingVoiceCall = null
             activeJob?.cancel()
-            _state.value = _state.value.copy(
-                currentState = ExecutionState.CANCELLED,
-                logMessages = _state.value.logMessages + "Task was cancelled by user."
-            )
-        }
-    }
-
-    private fun formatAction(action: UIAction): String {
-        return when (action) {
-            is UIAction.Tap -> "Tap(target=${action.target.text ?: action.target.viewIdResourceName ?: "target"})"
-            is UIAction.LongPress -> "LongPress(target=${action.target.text ?: action.target.viewIdResourceName ?: "target"})"
-            is UIAction.InputText -> "InputText(text=${action.text})"
-            is UIAction.Swipe -> "Swipe(start=(${action.startX},${action.startY}), end=(${action.endX},${action.endY}))"
-            is UIAction.Scroll -> "Scroll(forward=${action.forward})"
-            is UIAction.PressBack -> "PressBack"
-            is UIAction.LaunchTarget -> "LaunchTarget(package=${action.packageName})"
-        }
-    }
-
-    private fun determineActionFromTask(task: String, screenObs: ScreenObservation): UIAction {
-        val lowerTask = task.lowercase()
-        return when {
-            lowerTask.startsWith("open ") || lowerTask.startsWith("launch ") -> {
-                val pkg = task.substringAfter(" ").trim()
-                UIAction.LaunchTarget(pkg)
-            }
-            lowerTask.contains("back") -> UIAction.PressBack
-            lowerTask.contains("scroll down") || lowerTask.contains("scroll") -> UIAction.Scroll(forward = true)
-            lowerTask.contains("tap") || lowerTask.contains("click") -> {
-                val targetName = task.substringAfter("tap").substringAfter("click").trim()
-                val element = screenObs.elements.find {
-                    it.text?.contains(targetName, ignoreCase = true) == true ||
-                    it.contentDescription?.contains(targetName, ignoreCase = true) == true ||
-                    it.viewIdResourceName?.contains(targetName, ignoreCase = true) == true
-                }
-                val uiTarget = UiTarget(
-                    text = element?.text ?: targetName
+            _state.update {
+                it.copy(
+                    currentState = ExecutionState.CANCELLED,
+                    pendingApprovalDescription = null,
+                    streamingResponse = "",
+                    logMessages = (it.logMessages + "Task was cancelled by user.").takeLast(MAX_LOG_LINES)
                 )
-                UIAction.Tap(uiTarget)
             }
-            lowerTask.contains("type") || lowerTask.contains("input") -> {
-                val textToInput = task.substringAfter("type").substringAfter("input").trim()
-                val target = screenObs.elements.find { it.isEditable }?.let {
-                    UiTarget(viewIdResourceName = it.viewIdResourceName)
-                } ?: UiTarget()
-                UIAction.InputText(textToInput, target)
-            }
-            else -> {
-                val match = screenObs.elements.firstOrNull { it.isClickable }
-                if (match != null) {
-                    UIAction.Tap(UiTarget(text = match.text))
-                } else {
-                    UIAction.PressBack
-                }
-            }
+            viewModelScope.launch { memoryRepository?.recordCheckpoint(currentTask, "CANCELLED", "Task cancelled by user") }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        cachedShizukuAdapter?.unregisterLifecycleListeners()
+        cachedShizukuAdapter = null
+    }
+
+    private fun formatAction(action: UIAction): String = when (action) {
+        is UIAction.Tap -> "Tap(target=${action.target.text ?: action.target.contentDescription ?: action.target.viewIdResourceName ?: "target"})"
+        is UIAction.LongPress -> "LongPress(target=${action.target.text ?: action.target.contentDescription ?: "target"})"
+        is UIAction.InputText -> {
+            val lowerTarget = action.target.allCandidateLabels().joinToString(" ").lowercase()
+            val safeText = if (lowerTarget.contains("password") || lowerTarget.contains("pin") || lowerTarget.contains("otp")) "[REDACTED]" else action.text
+            "InputText(text=$safeText, submit=${action.submit})"
+        }
+        is UIAction.Swipe -> "Swipe((${action.startX},${action.startY})->(${action.endX},${action.endY}))"
+        is UIAction.Scroll -> "Scroll(forward=${action.forward})"
+        is UIAction.PressBack -> "PressBack"
+        is UIAction.LaunchTarget -> "LaunchTarget(package=${action.packageName})"
+        is UIAction.TakeScreenshot -> "TakeScreenshot"
+        is UIAction.SystemGlobal -> "SystemGlobal(${action.action})"
+        is UIAction.ToggleFlashlight -> "ToggleFlashlight(enabled=${action.enabled})"
+        is UIAction.AdjustVolume -> "AdjustVolume(${action.direction}, ${action.stream})"
+        is UIAction.SetAlarm -> "SetAlarm(${"%02d:%02d".format(action.hour, action.minute)})"
+        is UIAction.SetTimer -> "SetTimer(${action.seconds}s)"
+        is UIAction.OpenSettingsPanel -> "OpenSettingsPanel(${action.panel})"
+        is UIAction.PlaceCall -> "PlaceCall(${action.contactOrNumber}, sim=${action.simHint ?: "default"})"
+        is UIAction.SendSms -> "SendSms(${action.contactOrNumber})"
+        is UIAction.SendWhatsAppMessage -> "SendWhatsApp(${action.contact})"
+        is UIAction.OpenMapsNavigation -> "Navigate(${action.destination})"
+        is UIAction.SearchInApp -> "SearchInApp(${action.appNameOrPackage}, '${action.query}')"
+        is UIAction.InAppWebSearch -> "InAppWebSearch('${action.query}')"
+        is UIAction.ReadActiveScreen -> "ReadActiveScreen"
+    }
+
+    companion object {
+        private const val MAX_LOG_LINES = 200
+        private const val MAX_CHAT_MESSAGES = 100
     }
 }

@@ -4,4 +4,5 @@
     <exclude domain="database" path="jarvix_memory_database-wal" />
     <exclude domain="database" path="jarvix_memory_database-shm" />
     <exclude domain="sharedpref" path="jarvix_prefs.xml" />
+    <exclude domain="file" path="datastore/system_memory.preferences_pb" />
 </full-backup-content>

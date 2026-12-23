@@ -7,7 +7,8 @@ enum class ErrorCode {
     CAPABILITY_UNAVAILABLE,
     EXECUTION_FAILED,
     SCREEN_CHANGED,
-    VERIFICATION_FAILED
+    VERIFICATION_FAILED,
+    OBSERVATION_UNAVAILABLE
 }
 
 data class VerificationResult(
@@ -21,7 +22,14 @@ data class ActionResult(
     val retryable: Boolean = false,
     val evidenceRefs: List<String> = emptyList(),
     val traceId: String = ""
-)
+) {
+    companion object {
+        fun Error(errorCode: ErrorCode): ActionResult = ActionResult(
+            status = ExecutionState.FAILED,
+            errorCode = errorCode
+        )
+    }
+}
 
 enum class ExecutionState {
     CREATED,
