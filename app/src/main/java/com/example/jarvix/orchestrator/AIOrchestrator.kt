@@ -21,6 +21,7 @@ import com.example.jarvix.domain.autonomy.DefaultToolRegistry
 import com.example.jarvix.domain.autonomy.Tool
 import com.example.jarvix.domain.autonomy.ToolRegistry
 import com.example.jarvix.domain.intent.DefaultIntentClassifier
+import com.example.jarvix.domain.intent.ExitIntentGate
 import com.example.jarvix.domain.intent.IntentClassifier
 import com.example.jarvix.domain.intent.UserIntent
 import com.example.jarvix.domain.intent.VoiceConfirmationParser
@@ -328,8 +329,7 @@ class AIOrchestrator(
         val currentlyActive = _state.value.currentState in activeStates
         if (currentlyActive) {
             // Allow mid-task read-only questions using live context without aborting the running task!
-            val lower = trimmedTask.lowercase()
-            if (lower == "stop" || lower == "cancel" || lower == "থামো") {
+            if (ExitIntentGate.isExitCommand(trimmedTask)) {
                 appendChatMessage(ChatRole.USER, trimmedTask)
                 cancelTask()
                 return
@@ -347,6 +347,21 @@ class AIOrchestrator(
                     }
                 }
             }
+            return
+        }
+
+        if (ExitIntentGate.isExitCommand(trimmedTask)) {
+            appendChatMessage(ChatRole.USER, trimmedTask)
+            val stopMsg = "Okay, stopped."
+            appendChatMessage(ChatRole.ASSISTANT, stopMsg)
+            appendLog(stopMsg)
+            _state.update {
+                it.copy(
+                    currentState = ExecutionState.CANCELLED,
+                    pendingApprovalDescription = null
+                )
+            }
+            emitSpokenReply(stopMsg, SpokenReplyMode.NONE)
             return
         }
 

@@ -145,6 +145,7 @@ class WakeWordService : Service() {
         cancelTriggerNotification()
         wakeEngine.stop()
         callStateMonitor.stop()
+        earconPlayer.release()
         serviceScope.cancel()
         super.onDestroy()
     }

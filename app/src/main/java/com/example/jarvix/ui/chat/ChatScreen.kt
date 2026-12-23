@@ -83,6 +83,7 @@ import com.example.jarvix.device.audio.AssistantEarconPlayer
 import com.example.jarvix.device.audio.CallStateMonitor
 import com.example.jarvix.device.stt.SttManager
 import com.example.jarvix.device.tts.TtsManager
+import com.example.jarvix.domain.intent.ExitIntentGate
 import com.example.jarvix.domain.model.ExecutionState
 import com.example.jarvix.domain.provider.AIProviderManager
 import com.example.jarvix.domain.provider.SttCallback
@@ -135,26 +136,42 @@ fun ChatScreen(
         sttManager ?: SttManager(providers = providerManager.getSttProviders())
     }
 
-    val sttCallback = remember(orchestrator, coroutineScope) {
+    val sttCallback = remember(orchestrator, coroutineScope, ttsManager, effectiveSttManager, context) {
         object : SttCallback {
             override fun onPartialResult(partialText: String) {
                 coroutineScope.launch(Dispatchers.Main.immediate) {
                     followUpTimerJob?.cancel()
                     inputText = partialText
                     voiceStatus = "Listening: $partialText"
+                    if (isSpeaking && ExitIntentGate.isExitCommand(partialText)) {
+                        ttsManager?.stop()
+                        isSpeaking = false
+                        isListening = false
+                        voiceStatus = null
+                        effectiveSttManager.cancelListeningAsync()
+                        orchestrator.submitTask(partialText)
+                        inputText = ""
+                        WakeWordService.resumeAfterActiveSession(context)
+                    }
                 }
             }
 
             override fun onFinalResult(result: SttResult) {
                 coroutineScope.launch(Dispatchers.Main.immediate) {
                     followUpTimerJob?.cancel()
+                    val wasListening = isListening
                     isListening = false
                     voiceStatus = null
                     if (callStateMonitor?.isCallActive() == true) {
                         WakeWordService.resumeAfterActiveSession(context)
                         return@launch
                     }
+                    if (!wasListening && result.text.isBlank()) return@launch
                     if (result.text.isNotBlank()) {
+                        if (isSpeaking && ExitIntentGate.isExitCommand(result.text)) {
+                            ttsManager?.stop()
+                            isSpeaking = false
+                        }
                         inputText = result.text
                         orchestrator.submitTask(result.text)
                         inputText = ""

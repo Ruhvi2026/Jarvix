@@ -89,6 +89,7 @@ class JarvixContainer(appContext: Context) {
     }
 
     fun release() {
+        earconPlayer.release()
         ttsManager.release()
         callStateMonitor.stop()
         shizukuAdapter.unregisterLifecycleListeners()
