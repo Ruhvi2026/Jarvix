@@ -368,13 +368,19 @@ class JarvixAccessibilityService : AccessibilityService() {
             target.bounds != null ||
             target.role != null
 
-        val targetNode = withContext(Dispatchers.Default) {
-            if (hasTargetCriteria) {
-                findNode(target) ?: findFocusedOrEditableNode()
-            } else {
-                findFocusedOrEditableNode()
+        var targetNode: AccessibilityNodeInfo? = null
+        for (retryCount in 0..4) {
+            targetNode = withContext(Dispatchers.Default) {
+                if (hasTargetCriteria) {
+                    findNode(target) ?: findFocusedOrEditableNode()
+                } else {
+                    findFocusedOrEditableNode()
+                }
             }
-        } ?: return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
+            if (targetNode != null) break
+            delay(300L)
+        }
+        if (targetNode == null) return ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
 
         val editableNode = try {
             findEditableNodeDownward(targetNode, depth = 0)
@@ -395,7 +401,7 @@ class JarvixAccessibilityService : AccessibilityService() {
             editableNode.getBoundsInScreen(bounds)
             if (!bounds.isEmpty) {
                 dispatchTap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
-                delay(200L)
+                delay(300L)
             }
             editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             editableNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
