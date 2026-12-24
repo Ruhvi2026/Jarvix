@@ -78,7 +78,15 @@ fun OnboardingScreen(
         )
     }
     var contactsOk by remember { mutableStateOf(hasPerm(Manifest.permission.READ_CONTACTS)) }
-    var phoneOk by remember { mutableStateOf(hasPerm(Manifest.permission.CALL_PHONE) && hasPerm(Manifest.permission.READ_PHONE_STATE)) }
+    var phoneOk by remember {
+        mutableStateOf(
+            if (BuildConfig.IS_POWER_EDITION) {
+                hasPerm(Manifest.permission.CALL_PHONE) && hasPerm(Manifest.permission.READ_PHONE_STATE)
+            } else {
+                hasPerm(Manifest.permission.READ_PHONE_STATE)
+            }
+        )
+    }
     var smsOk by remember { mutableStateOf(hasPerm(Manifest.permission.SEND_SMS)) }
     var a11yOk by remember { mutableStateOf(JarvixAccessibilityService.instance != null) }
     var batteryIgnored by remember {
@@ -98,7 +106,11 @@ fun OnboardingScreen(
         micOk = hasPerm(Manifest.permission.RECORD_AUDIO)
         notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) hasPerm(Manifest.permission.POST_NOTIFICATIONS) else true
         contactsOk = hasPerm(Manifest.permission.READ_CONTACTS)
-        phoneOk = hasPerm(Manifest.permission.CALL_PHONE) && hasPerm(Manifest.permission.READ_PHONE_STATE)
+        phoneOk = if (BuildConfig.IS_POWER_EDITION) {
+            hasPerm(Manifest.permission.CALL_PHONE) && hasPerm(Manifest.permission.READ_PHONE_STATE)
+        } else {
+            hasPerm(Manifest.permission.READ_PHONE_STATE)
+        }
         smsOk = hasPerm(Manifest.permission.SEND_SMS)
         a11yOk = JarvixAccessibilityService.instance != null
         batteryIgnored = context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
@@ -157,8 +169,13 @@ fun OnboardingScreen(
                     OnboardingCheckRow("Microphone (Voice & Wake Word)", micOk)
                     OnboardingCheckRow("Notifications (Background Service)", notifOk)
                     OnboardingCheckRow("Contacts (Call & VoIP Lookup)", contactsOk)
-                    OnboardingCheckRow("Phone & SIM State (Direct Call & Call Guard)", phoneOk)
-                    OnboardingCheckRow("SMS (Optional — draft fallback)", smsOk)
+                    OnboardingCheckRow(
+                        if (BuildConfig.IS_POWER_EDITION) "Phone & SIM State (Direct Call & Call Guard)" else "Phone State (Call Guard)",
+                        phoneOk
+                    )
+                    if (BuildConfig.IS_POWER_EDITION) {
+                        OnboardingCheckRow("SMS (Optional — draft fallback)", smsOk)
+                    }
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
                         onClick = {
@@ -166,9 +183,11 @@ fun OnboardingScreen(
                                 add(Manifest.permission.RECORD_AUDIO)
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
                                 add(Manifest.permission.READ_CONTACTS)
-                                add(Manifest.permission.CALL_PHONE)
                                 add(Manifest.permission.READ_PHONE_STATE)
-                                add(Manifest.permission.SEND_SMS)
+                                if (BuildConfig.IS_POWER_EDITION) {
+                                    add(Manifest.permission.CALL_PHONE)
+                                    add(Manifest.permission.SEND_SMS)
+                                }
                             }
                             permLauncher.launch(list.toTypedArray())
                         },
@@ -289,11 +308,13 @@ fun OnboardingScreen(
                         onClick = {
                             scope.launch {
                                 dataStore.setOnboardingCompleted(true)
-                                onFinished("take a screenshot")
+                                onFinished(if (BuildConfig.IS_POWER_EDITION) "take a screenshot" else "set a 1 minute timer")
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Test: \"Take a screenshot\"") }
+                    ) {
+                        Text(if (BuildConfig.IS_POWER_EDITION) "Test: \"Take a screenshot\"" else "Test: \"Set a 1 minute timer\"")
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = {

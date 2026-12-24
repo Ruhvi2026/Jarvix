@@ -163,4 +163,50 @@ class VadGatedWakeWordEngineTest {
         assertFalse(chimeFired)
         assertFalse(engine.isCapturing)
     }
+
+    @Test
+    fun testSpeechOnsetHandsOffToSttFallbackAndReleaseCleansUp() {
+        val audioCapture = AudioCaptureManager(context = null)
+        val vadDetector = EnergyFallbackVadDetector(rmsThreshold = 500.0)
+        var fallbackStartCount = 0
+        var fallbackStopCount = 0
+
+        val fakeSttFallback = object : WakeWordEngine {
+            override fun isAvailable(): Boolean = true
+            override fun start(onWakeChime: () -> Unit, onCommandCaptured: (String) -> Unit) {
+                fallbackStartCount++
+            }
+            override fun pause() {}
+            override fun resume() {}
+            override fun stop() { fallbackStopCount++ }
+        }
+
+        val engine = VadGatedWakeWordEngine(
+            context = null,
+            audioCaptureManager = audioCapture,
+            vadDetector = vadDetector,
+            keywordSpotter = null,
+            sttFallbackEngine = fakeSttFallback,
+            speechOnsetFramesRequired = 3
+        )
+
+        engine.start(onWakeChime = {}, onCommandCaptured = {})
+        assertEquals(0, fallbackStartCount)
+
+        val loudSpeechFrame = ShortArray(512) { 2000 }
+        // 2 frames is below speechOnsetFramesRequired = 3
+        engine.onAudioFrame(loudSpeechFrame)
+        engine.onAudioFrame(loudSpeechFrame)
+        assertEquals(0, fallbackStartCount)
+        assertFalse(engine.isSttWindowActive)
+
+        // 3rd frame crosses speech onset threshold and hands off to STT window
+        engine.onAudioFrame(loudSpeechFrame)
+        assertEquals(1, fallbackStartCount)
+        assertTrue(engine.isSttWindowActive)
+
+        engine.release()
+        assertFalse(engine.isRunning)
+        assertEquals(1, fallbackStopCount)
+    }
 }

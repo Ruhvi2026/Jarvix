@@ -75,7 +75,8 @@ class WakeWordService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!isRunningInForeground) {
+        val wasAlreadyForeground = isRunningInForeground
+        if (!wasAlreadyForeground) {
             ensureStartedForeground("Starting JarviX Hands-Free...")
         }
 
@@ -88,6 +89,12 @@ class WakeWordService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_PAUSE -> {
+                if (!wasAlreadyForeground) {
+                    isRunningInForeground = false
+                    isListeningStarted = false
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 manuallyPaused = !manuallyPaused
                 if (manuallyPaused) {
                     wakeEngine.pause()
@@ -99,10 +106,22 @@ class WakeWordService : Service() {
                 return START_STICKY
             }
             ACTION_PAUSE_FOR_SESSION -> {
+                if (!wasAlreadyForeground) {
+                    isRunningInForeground = false
+                    isListeningStarted = false
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 wakeEngine.pause()
                 return START_STICKY
             }
             ACTION_RESUME_AFTER_SESSION -> {
+                if (!wasAlreadyForeground) {
+                    isRunningInForeground = false
+                    isListeningStarted = false
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 if (!manuallyPaused && !callStateMonitor.isCallActive()) {
                     wakeEngine.resume()
                 }
@@ -121,14 +140,16 @@ class WakeWordService : Service() {
         }
 
         updateNotification("Listening for \"JarviX\" / \"Jarvis\"...")
-        isListeningStarted = true
-        startWakeEngineListening()
+        if (!isListeningStarted) {
+            isListeningStarted = true
+            startWakeEngineListening()
+        }
 
         return START_STICKY
     }
 
     private fun rebindWakeEngine() {
-        wakeEngine.stop()
+        wakeEngine.release()
         wakeEngine = createWakeWordEngine(this, currentEngineModeKey)
         if (isListeningStarted && !manuallyPaused && !callStateMonitor.isCallActive()) {
             startWakeEngineListening()
@@ -173,7 +194,7 @@ class WakeWordService : Service() {
         isRunningInForeground = false
         isListeningStarted = false
         cancelTriggerNotification()
-        wakeEngine.stop()
+        wakeEngine.release()
         callStateMonitor.stop()
         earconPlayer.release()
         serviceScope.cancel()
@@ -218,17 +239,20 @@ class WakeWordService : Service() {
             "Tap to open JarviX"
         }
 
+        val nm = getSystemService(NotificationManager::class.java)
         val builder = NotificationCompat.Builder(this, TRIGGER_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("JarviX heard you")
             .setContentText(contentText)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setAutoCancel(true)
             .setContentIntent(launchPi)
-            .setFullScreenIntent(launchPi, true)
 
-        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || nm?.canUseFullScreenIntent() == true) {
+            builder.setFullScreenIntent(launchPi, true)
+        }
+
         nm?.notify(TRIGGER_NOTIFICATION_ID, builder.build())
     }
 

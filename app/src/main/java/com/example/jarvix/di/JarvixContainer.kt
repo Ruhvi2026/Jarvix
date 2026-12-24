@@ -25,6 +25,12 @@ import com.example.jarvix.domain.provider.DefaultAIProviderManager
 import com.example.jarvix.domain.provider.LocalOnDeviceLlmProvider
 import com.example.jarvix.domain.provider.fake.FakeSttProvider
 import com.example.jarvix.orchestrator.AIOrchestrator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
 /**
  * Builds a default [AIProviderManager] populated with real Android STT and LLM providers
@@ -78,6 +84,72 @@ class JarvixContainer(appContext: Context) {
     val earconPlayer: AssistantEarconPlayer = AssistantEarconPlayer()
     val ttsManager: TtsManager = TtsManager(appContext, callStateMonitor)
 
+    private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @Volatile
+    private var started = false
+
+    fun ensureStarted() {
+        if (started) return
+        started = true
+        callStateMonitor.start()
+        val ds = memoryRepository.systemMemoryDataStore
+
+        containerScope.launch {
+            ds.migrateSecretsIfNeeded()
+            appResolver.warmUp()
+        }
+
+        containerScope.launch {
+            combine(
+                ds.cloudApiUrlFlow,
+                ds.cloudApiKeyFlow,
+                ds.cloudModelNameFlow
+            ) { url, key, model ->
+                Triple(url, key, model)
+            }.collect { (url, key, model) ->
+                providerManager.getLlmProviders()
+                    .filterIsInstance<CloudGatewayLlmProvider>()
+                    .firstOrNull()
+                    ?.apply {
+                        endpointUrl = url
+                        apiKey = key.ifBlank { null }
+                        modelName = model
+                    }
+            }
+        }
+
+        containerScope.launch {
+            combine(
+                ds.whisperEndpointUrlFlow,
+                ds.whisperApiKeyFlow,
+                ds.whisperModelNameFlow
+            ) { url, key, model ->
+                Triple(url, key, model)
+            }.collect { (url, key, model) ->
+                providerManager.getSttProviders()
+                    .filterIsInstance<WhisperSttProvider>()
+                    .firstOrNull()
+                    ?.apply {
+                        endpointUrl = url
+                        apiKey = key
+                        this.model = model
+                    }
+            }
+        }
+
+        containerScope.launch {
+            combine(
+                ds.mobileRunBridgeUrlFlow,
+                ds.mobileRunApiKeyFlow
+            ) { url, key ->
+                Pair(url, key)
+            }.collect { (url, key) ->
+                mobileRunAdapter.endpointUrl = url
+                mobileRunAdapter.apiKey = key
+            }
+        }
+    }
+
     fun attachToOrchestrator(orchestrator: AIOrchestrator) {
         orchestrator.setProviderManager(providerManager)
         orchestrator.setAutonomyPolicy(autonomyPolicy)
@@ -90,6 +162,7 @@ class JarvixContainer(appContext: Context) {
     }
 
     fun release() {
+        containerScope.cancel()
         earconPlayer.release()
         ttsManager.release()
         callStateMonitor.stop()

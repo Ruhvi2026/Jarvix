@@ -35,8 +35,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.ui.NavDisplay
 import com.example.jarvix.di.JarvixContainer
-import com.example.jarvix.device.stt.WhisperSttProvider
-import com.example.jarvix.domain.provider.CloudGatewayLlmProvider
 import com.example.jarvix.orchestrator.AIOrchestrator
 import com.example.jarvix.service.JarvixTileService
 import com.example.jarvix.service.WakeWordService
@@ -50,7 +48,6 @@ import com.example.jarvix.ui.onboarding.OnboardingScreen
 import com.example.jarvix.ui.settings.SettingsScreen
 import com.example.jarvix.ui.theme.JarvixTheme
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
@@ -85,18 +82,18 @@ class MainActivity : ComponentActivity() {
             JarvixTheme(darkTheme = true, dynamicColor = false) {
                 val appContext = applicationContext
                 val mainOrchestrator: AIOrchestrator = viewModel()
-                val container = remember { JarvixContainer(appContext) }
+                val appContainer = (application as? JarvixApplication)?.container
+                val ownsContainer = remember(appContainer) { appContainer == null }
+                val container = remember(appContainer) {
+                    appContainer ?: JarvixContainer(appContext).also { it.ensureStarted() }
+                }
                 val providerManager = container.providerManager
                 val sttManager = container.sttManager
                 val autonomyPolicy = container.autonomyPolicy
                 val memoryRepository = container.memoryRepository
-                val appResolver = container.appResolver
                 val accessibilityAdapter = container.accessibilityAdapter
                 val shizukuAdapter = container.shizukuAdapter
                 val mobileRunAdapter = container.mobileRunAdapter
-                val executionRouter = container.executionRouter
-                val systemToolsAdapter = container.systemToolsAdapter
-                val communicationToolsAdapter = container.communicationToolsAdapter
                 val callStateMonitor = container.callStateMonitor
                 val earconPlayer = container.earconPlayer
                 val ttsManager = container.ttsManager
@@ -106,8 +103,7 @@ class MainActivity : ComponentActivity() {
                 var checkedOnboarding by remember { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
-                    callStateMonitor.start()
-                    memoryRepository.systemMemoryDataStore.migrateSecretsIfNeeded()
+                    container.ensureStarted()
                     container.attachToOrchestrator(mainOrchestrator)
                     if (!checkedOnboarding) {
                         checkedOnboarding = true
@@ -125,7 +121,6 @@ class MainActivity : ComponentActivity() {
                     if (wakeEnabledOnLaunch && hasMicOnLaunch) {
                         WakeWordService.start(appContext)
                     }
-                    appResolver.warmUp()
                 }
 
                 LaunchedEffect(currentVoiceTrigger) {
@@ -152,62 +147,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(memoryRepository, providerManager) {
-                    val ds = memoryRepository.systemMemoryDataStore
-                    combine(
-                        ds.cloudApiUrlFlow,
-                        ds.cloudApiKeyFlow,
-                        ds.cloudModelNameFlow
-                    ) { url, key, model ->
-                        Triple(url, key, model)
-                    }.collect { (url, key, model) ->
-                        providerManager.getLlmProviders()
-                            .filterIsInstance<CloudGatewayLlmProvider>()
-                            .firstOrNull()
-                            ?.apply {
-                                endpointUrl = url
-                                apiKey = key.ifBlank { null }
-                                modelName = model
-                            }
-                    }
-                }
-
-                LaunchedEffect(memoryRepository, providerManager) {
-                    val ds = memoryRepository.systemMemoryDataStore
-                    combine(
-                        ds.whisperEndpointUrlFlow,
-                        ds.whisperApiKeyFlow,
-                        ds.whisperModelNameFlow
-                    ) { url, key, model ->
-                        Triple(url, key, model)
-                    }.collect { (url, key, model) ->
-                        providerManager.getSttProviders()
-                            .filterIsInstance<WhisperSttProvider>()
-                            .firstOrNull()
-                            ?.apply {
-                                endpointUrl = url
-                                apiKey = key
-                                this.model = model
-                            }
-                    }
-                }
-
-                LaunchedEffect(memoryRepository, mobileRunAdapter) {
-                    val ds = memoryRepository.systemMemoryDataStore
-                    combine(
-                        ds.mobileRunBridgeUrlFlow,
-                        ds.mobileRunApiKeyFlow
-                    ) { url, key ->
-                        Pair(url, key)
-                    }.collect { (url, key) ->
-                        mobileRunAdapter.endpointUrl = url
-                        mobileRunAdapter.apiKey = key
-                    }
-                }
-
-                DisposableEffect(container) {
+                DisposableEffect(container, ownsContainer) {
                     onDispose {
-                        container.release()
+                        ttsManager.stop()
+                        if (ownsContainer) {
+                            container.release()
+                        }
                     }
                 }
 
@@ -320,6 +265,7 @@ class MainActivity : ComponentActivity() {
                                             autonomyPolicy = autonomyPolicy,
                                             accessibilityAdapter = accessibilityAdapter,
                                             shizukuAdapter = shizukuAdapter,
+                                            mobileRunAdapter = mobileRunAdapter,
                                             memoryRepository = memoryRepository,
                                             onOpenOnboarding = dropUnlessResumed {
                                                 backStack.clear()

@@ -33,6 +33,7 @@ interface WakeWordEngine {
     fun pause()
     fun resume()
     fun stop()
+    fun release() {}
 }
 
 /**
@@ -174,6 +175,10 @@ class AndroidKeywordWakeWordEngine(
             latestWakeTranscript = ""
             destroyRecognizer()
         }
+    }
+
+    override fun release() {
+        stop()
     }
 
     private fun destroyRecognizer() {
@@ -332,8 +337,16 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
     private val sttFallbackEngine: WakeWordEngine? = context?.let { AndroidKeywordWakeWordEngine(it) },
     private val cooldownMs: Long = 2000L,
     private val silenceThresholdFrames: Int = 25, // 25 frames * 32ms = 800ms
-    private val maxCaptureMs: Long = 6000L
+    private val maxCaptureMs: Long = 6000L,
+    private val speechOnsetFramesRequired: Int = 3,
+    private val sttWindowTimeoutMs: Long = 4500L
 ) : WakeWordEngine, AudioFrameConsumer {
+
+    private val mainHandler = try {
+        Handler(Looper.getMainLooper())
+    } catch (_: Throwable) {
+        null
+    }
 
     @Volatile
     private var isRunningState = false
@@ -341,10 +354,13 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
     private var isPausedState = false
     @Volatile
     private var isCapturingState = false
+    @Volatile
+    private var isSttWindowActiveState = false
 
     val isRunning: Boolean get() = isRunningState
     val isPaused: Boolean get() = isPausedState
     val isCapturing: Boolean get() = isCapturingState
+    val isSttWindowActive: Boolean get() = isSttWindowActiveState
 
     private var onWakeChimeCallback: (() -> Unit)? = null
     private var onCommandCapturedCallback: ((String) -> Unit)? = null
@@ -352,6 +368,11 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
     private var lastTriggerMs = 0L
     private var captureStartMs = 0L
     private var consecutiveSilenceFrames = 0
+    private var consecutiveSpeechOnsetFrames = 0
+
+    private val sttWindowTimeoutRunnable = Runnable {
+        finishSttWindowWithoutWake()
+    }
 
     override fun isAvailable(): Boolean {
         if (context != null && !audioCaptureManager.hasRecordAudioPermission()) {
@@ -371,10 +392,14 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
         isPausedState = false
         resetInternalState()
 
-        if (keywordSpotter != null || sttFallbackEngine == null) {
+        if (audioCaptureManager.hasRecordAudioPermission()) {
             audioCaptureManager.registerFrameConsumer(this)
-            audioCaptureManager.start()
-        } else {
+            val started = audioCaptureManager.start()
+            if (!started && context != null && keywordSpotter == null && sttFallbackEngine != null) {
+                // Fallback directly to STT only if hardware AudioRecord cannot start on device
+                sttFallbackEngine.start(onWakeChime, onCommandCaptured)
+            }
+        } else if (context != null && keywordSpotter == null && sttFallbackEngine != null) {
             sttFallbackEngine.start(onWakeChime, onCommandCaptured)
         }
     }
@@ -383,7 +408,10 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
     override fun pause() {
         isPausedState = true
         isCapturingState = false
+        isSttWindowActiveState = false
         consecutiveSilenceFrames = 0
+        consecutiveSpeechOnsetFrames = 0
+        mainHandler?.removeCallbacks(sttWindowTimeoutRunnable)
         audioCaptureManager.unregisterFrameConsumer(this)
         audioCaptureManager.stop()
         keywordSpotter?.reset()
@@ -396,15 +424,15 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
         if (!isRunningState) return
         isPausedState = false
         isCapturingState = false
+        isSttWindowActiveState = false
         consecutiveSilenceFrames = 0
+        consecutiveSpeechOnsetFrames = 0
+        mainHandler?.removeCallbacks(sttWindowTimeoutRunnable)
+        sttFallbackEngine?.pause()
         keywordSpotter?.reset()
         vadDetector.resetState()
-        if (keywordSpotter != null || sttFallbackEngine == null) {
-            audioCaptureManager.registerFrameConsumer(this)
-            audioCaptureManager.start()
-        } else {
-            sttFallbackEngine.resume()
-        }
+        audioCaptureManager.registerFrameConsumer(this)
+        audioCaptureManager.start()
     }
 
     @Synchronized
@@ -412,7 +440,10 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
         isRunningState = false
         isPausedState = false
         isCapturingState = false
+        isSttWindowActiveState = false
         consecutiveSilenceFrames = 0
+        consecutiveSpeechOnsetFrames = 0
+        mainHandler?.removeCallbacks(sttWindowTimeoutRunnable)
         audioCaptureManager.unregisterFrameConsumer(this)
         audioCaptureManager.stop()
         keywordSpotter?.reset()
@@ -423,8 +454,58 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
     }
 
     @Synchronized
+    override fun release() {
+        stop()
+        try { vadDetector.close() } catch (_: Throwable) {}
+        try { keywordSpotter?.close() } catch (_: Throwable) {}
+        try { sttFallbackEngine?.release() } catch (_: Throwable) {}
+    }
+
+    @Synchronized
+    private fun finishSttWindowWithoutWake() {
+        if (!isSttWindowActiveState) return
+        isSttWindowActiveState = false
+        sttFallbackEngine?.pause()
+        if (isRunningState && !isPausedState) {
+            consecutiveSpeechOnsetFrames = 0
+            vadDetector.resetState()
+            audioCaptureManager.registerFrameConsumer(this)
+            audioCaptureManager.start()
+        }
+    }
+
+    @Synchronized
+    private fun handOffToSttWindowOnSpeechOnset() {
+        val fallback = sttFallbackEngine ?: return
+        val chimeCb = onWakeChimeCallback ?: {}
+        val cmdCb = onCommandCapturedCallback ?: return
+        isSttWindowActiveState = true
+        consecutiveSpeechOnsetFrames = 0
+        audioCaptureManager.unregisterFrameConsumer(this)
+        audioCaptureManager.stop()
+        vadDetector.resetState()
+        mainHandler?.removeCallbacks(sttWindowTimeoutRunnable)
+        mainHandler?.postDelayed(sttWindowTimeoutRunnable, sttWindowTimeoutMs)
+
+        fallback.start(
+            onWakeChime = {
+                mainHandler?.removeCallbacks(sttWindowTimeoutRunnable)
+                chimeCb()
+            },
+            onCommandCaptured = { trailing ->
+                mainHandler?.removeCallbacks(sttWindowTimeoutRunnable)
+                synchronized(this@VadGatedWakeWordEngine) {
+                    isSttWindowActiveState = false
+                    isPausedState = true
+                }
+                cmdCb(trailing)
+            }
+        )
+    }
+
+    @Synchronized
     override fun onAudioFrame(pcmFrame: ShortArray) {
-        if (!isRunningState || isPausedState) return
+        if (!isRunningState || isPausedState || isSttWindowActiveState) return
 
         val now = System.currentTimeMillis()
 
@@ -444,7 +525,12 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
                 keywordSpotter?.reset()
                 vadDetector.resetState()
 
-                onCommandCapturedCallback?.invoke("")
+                val cb = onCommandCapturedCallback
+                // Release AudioRecord before downstream chat/assistant STT claims the mic
+                isPausedState = true
+                audioCaptureManager.unregisterFrameConsumer(this)
+                audioCaptureManager.stop()
+                cb?.invoke("")
             }
             return
         }
@@ -453,26 +539,45 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
             return
         }
 
-        val triggered = if (keywordSpotter != null) {
-            keywordSpotter.feedPcmFrame(pcmFrame)
+        if (keywordSpotter != null) {
+            if (keywordSpotter.feedPcmFrame(pcmFrame)) {
+                lastTriggerMs = now
+                isCapturingState = true
+                captureStartMs = now
+                consecutiveSilenceFrames = 0
+                onWakeChimeCallback?.invoke()
+            }
+        } else if (sttFallbackEngine != null) {
+            // Keep mic silent on Silero/Energy VAD until consecutive speech frames occur,
+            // avoiding 400ms continuous SpeechRecognizer polling beeps and battery drain.
+            if (vadDetector.isSpeech(pcmFrame) >= 0.5f) {
+                consecutiveSpeechOnsetFrames++
+                if (consecutiveSpeechOnsetFrames >= speechOnsetFramesRequired) {
+                    lastTriggerMs = now
+                    handOffToSttWindowOnSpeechOnset()
+                }
+            } else {
+                consecutiveSpeechOnsetFrames = 0
+            }
         } else {
-            vadDetector.isSpeech(pcmFrame) >= 0.5f
-        }
-
-        if (triggered) {
-            lastTriggerMs = now
-            isCapturingState = true
-            captureStartMs = now
-            consecutiveSilenceFrames = 0
-            onWakeChimeCallback?.invoke()
+            if (vadDetector.isSpeech(pcmFrame) >= 0.5f) {
+                lastTriggerMs = now
+                isCapturingState = true
+                captureStartMs = now
+                consecutiveSilenceFrames = 0
+                onWakeChimeCallback?.invoke()
+            }
         }
     }
 
     private fun resetInternalState() {
         isCapturingState = false
+        isSttWindowActiveState = false
         consecutiveSilenceFrames = 0
+        consecutiveSpeechOnsetFrames = 0
         lastTriggerMs = 0L
         captureStartMs = 0L
+        mainHandler?.removeCallbacks(sttWindowTimeoutRunnable)
         keywordSpotter?.reset()
         vadDetector.resetState()
     }

@@ -47,9 +47,11 @@ import com.example.jarvix.data.datastore.CallConfirmationMode
 import com.example.jarvix.data.datastore.SearchEngine
 import com.example.jarvix.data.repository.MemoryRepository
 import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
+import com.example.jarvix.device.adapter.MobileRunBridgeAdapter
 import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
 import com.example.jarvix.device.stt.SttManager
 import com.example.jarvix.device.stt.WhisperSttProvider
+import com.example.jarvix.device.wake.WakeWordEngineMode
 import com.example.jarvix.di.createDefaultProviderManager
 import com.example.jarvix.domain.autonomy.AutonomyMode
 import com.example.jarvix.domain.autonomy.AutonomyPolicy
@@ -74,6 +76,7 @@ fun SettingsScreen(
     autonomyPolicy: AutonomyPolicy = remember { DefaultAutonomyPolicy() },
     accessibilityAdapter: AccessibilityDeviceAdapter? = null,
     shizukuAdapter: ShizukuDeviceAdapter? = null,
+    mobileRunAdapter: MobileRunBridgeAdapter? = null,
     memoryRepository: MemoryRepository? = null,
     onOpenOnboarding: () -> Unit = {}
 ) {
@@ -164,6 +167,9 @@ fun SettingsScreen(
     val whisperEndpointUrl by dataStore?.whisperEndpointUrlFlow?.collectAsState(initial = WhisperSttProvider.DEFAULT_ENDPOINT_URL) ?: remember { mutableStateOf(WhisperSttProvider.DEFAULT_ENDPOINT_URL) }
     val whisperApiKey by dataStore?.whisperApiKeyFlow?.collectAsState(initial = "") ?: remember { mutableStateOf("") }
     val whisperModelName by dataStore?.whisperModelNameFlow?.collectAsState(initial = WhisperSttProvider.DEFAULT_MODEL) ?: remember { mutableStateOf(WhisperSttProvider.DEFAULT_MODEL) }
+    val wakeWordEngineModeKey by dataStore?.wakeWordEngineModeFlow?.collectAsState(initial = WakeWordEngineMode.LEGACY_SPEECH_RECOGNIZER.key) ?: remember { mutableStateOf(WakeWordEngineMode.LEGACY_SPEECH_RECOGNIZER.key) }
+    val mobileRunBridgeUrl by dataStore?.mobileRunBridgeUrlFlow?.collectAsState(initial = "") ?: remember { mutableStateOf("") }
+    val mobileRunApiKey by dataStore?.mobileRunApiKeyFlow?.collectAsState(initial = "") ?: remember { mutableStateOf("") }
 
     var editingUrl by remember { mutableStateOf(cloudApiUrl) }
     var editingKey by remember { mutableStateOf(cloudApiKey) }
@@ -180,6 +186,13 @@ fun SettingsScreen(
     var showWhisperApiKey by remember { mutableStateOf(false) }
     var whisperDebounceJob by remember { mutableStateOf<Job?>(null) }
 
+    var editingMobileRunUrl by remember { mutableStateOf(mobileRunBridgeUrl) }
+    var editingMobileRunKey by remember { mutableStateOf(mobileRunApiKey) }
+    var hasEditedMobileRunUrl by remember { mutableStateOf(false) }
+    var hasEditedMobileRunKey by remember { mutableStateOf(false) }
+    var showMobileRunKey by remember { mutableStateOf(false) }
+    var mobileRunDebounceJob by remember { mutableStateOf<Job?>(null) }
+
     LaunchedEffect(cloudApiUrl) {
         if (!hasEditedUrl) editingUrl = cloudApiUrl
     }
@@ -194,6 +207,12 @@ fun SettingsScreen(
     }
     LaunchedEffect(whisperModelName) {
         if (!hasEditedWhisperModel) editingWhisperModel = whisperModelName
+    }
+    LaunchedEffect(mobileRunBridgeUrl) {
+        if (!hasEditedMobileRunUrl) editingMobileRunUrl = mobileRunBridgeUrl
+    }
+    LaunchedEffect(mobileRunApiKey) {
+        if (!hasEditedMobileRunKey) editingMobileRunKey = mobileRunApiKey
     }
 
     var availableModels by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -213,6 +232,13 @@ fun SettingsScreen(
     var debounceSaveJob by remember { mutableStateOf<Job?>(null) }
     var showClearMemoryDialog by remember { mutableStateOf(false) }
     var showWipeAllDialog by remember { mutableStateOf(false) }
+
+    val localProvider = remember(llmProviders) {
+        llmProviders.filterIsInstance<LocalOnDeviceLlmProvider>().firstOrNull()
+    }
+    var cachedModelsBytes by remember {
+        mutableStateOf(localProvider?.getCachedModelsSizeBytes() ?: 0L)
+    }
 
     fun syncCloudProviderLive(url: String, key: String, model: String) {
         providerManager.getLlmProviders()
@@ -236,6 +262,13 @@ fun SettingsScreen(
             }
     }
 
+    fun syncMobileRunLive(url: String, key: String) {
+        mobileRunAdapter?.apply {
+            endpointUrl = url
+            apiKey = key
+        }
+    }
+
     fun refreshDiagnostics() {
         isCheckingHealth = true
         accessibilityConnected = accessibilityAdapter?.isServiceConnected() ?: (JarvixAccessibilityService.instance != null)
@@ -245,6 +278,7 @@ fun SettingsScreen(
         hasCallPhonePermission = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
         hasPhoneStatePermission = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         hasSmsPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+        cachedModelsBytes = localProvider?.getCachedModelsSizeBytes() ?: 0L
         coroutineScope.launch {
             isForceOffline = providerManager.isForceOffline()
             healthStatusMap = providerManager.getHealthStatus()
@@ -831,13 +865,6 @@ fun SettingsScreen(
 
         // --- SECTION 2.6: Local On-Device Model Setup ---
         item {
-            val localProvider = remember(llmProviders) {
-                llmProviders.filterIsInstance<LocalOnDeviceLlmProvider>().firstOrNull()
-            }
-            var cachedModelsBytes by remember {
-                mutableStateOf(localProvider?.getCachedModelsSizeBytes() ?: 0L)
-            }
-
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
@@ -1311,6 +1338,46 @@ fun SettingsScreen(
                         )
                     }
 
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Wake Word Engine Mode",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Choose legacy SpeechRecognizer loop or low-power Silero VAD acoustic gating",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val activeWakeMode = WakeWordEngineMode.fromKey(wakeWordEngineModeKey)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        WakeWordEngineMode.entries.forEach { mode ->
+                            val selected = activeWakeMode == mode
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    coroutineScope.launch { dataStore?.setWakeWordEngineMode(mode.key) }
+                                },
+                                label = { Text(mode.label) },
+                                leadingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null
+                            )
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = onOpenOnboarding,
@@ -1334,7 +1401,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (hasContactsPermission) "Contacts: Granted" else "Contacts: Needed for calls/SMS",
+                            text = if (hasContactsPermission) "Contacts: Granted" else "Contacts: Needed for calls",
                             style = MaterialTheme.typography.bodySmall,
                             color = if (hasContactsPermission) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1353,9 +1420,15 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val phoneOk = hasCallPhonePermission && hasPhoneStatePermission
+                        val phoneOk = if (BuildConfig.IS_POWER_EDITION) {
+                            hasCallPhonePermission && hasPhoneStatePermission
+                        } else {
+                            hasPhoneStatePermission
+                        }
                         Text(
                             text = when {
+                                !BuildConfig.IS_POWER_EDITION && phoneOk -> "Phone State (Call Guard): Granted"
+                                !BuildConfig.IS_POWER_EDITION -> "Phone State: Needed for Call Guard silence"
                                 phoneOk -> "Phone & SIM: Granted"
                                 hasCallPhonePermission -> "Phone: Granted (SIM hint needs Phone State)"
                                 else -> "Phone & SIM: Needed for direct calling"
@@ -1366,9 +1439,12 @@ fun SettingsScreen(
                         )
                         OutlinedButton(
                             onClick = {
-                                assistantPermissionLauncher.launch(
+                                val perms = if (BuildConfig.IS_POWER_EDITION) {
                                     arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE)
-                                )
+                                } else {
+                                    arrayOf(Manifest.permission.READ_PHONE_STATE)
+                                }
+                                assistantPermissionLauncher.launch(perms)
                             },
                             enabled = !phoneOk
                         ) {
@@ -1376,23 +1452,25 @@ fun SettingsScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (hasSmsPermission) "SMS: Granted" else "SMS: Optional (falls back to draft)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (hasSmsPermission) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp)
-                        )
-                        OutlinedButton(
-                            onClick = { assistantPermissionLauncher.launch(arrayOf(Manifest.permission.SEND_SMS)) },
-                            enabled = !hasSmsPermission
+                    if (BuildConfig.IS_POWER_EDITION) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(if (hasSmsPermission) "Granted" else "Grant")
+                            Text(
+                                text = if (hasSmsPermission) "SMS: Granted" else "SMS: Optional (falls back to draft)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (hasSmsPermission) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            OutlinedButton(
+                                onClick = { assistantPermissionLauncher.launch(arrayOf(Manifest.permission.SEND_SMS)) },
+                                enabled = !hasSmsPermission
+                            ) {
+                                Text(if (hasSmsPermission) "Granted" else "Grant")
+                            }
                         }
                     }
                 }
@@ -1546,6 +1624,65 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "MobileRun Remote Bridge (Optional)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = editingMobileRunUrl,
+                            onValueChange = {
+                                hasEditedMobileRunUrl = true
+                                editingMobileRunUrl = it
+                                syncMobileRunLive(it, editingMobileRunKey)
+                                mobileRunDebounceJob?.cancel()
+                                mobileRunDebounceJob = coroutineScope.launch {
+                                    delay(400L)
+                                    dataStore?.setMobileRunBridgeUrl(it)
+                                }
+                            },
+                            label = { Text("Bridge Endpoint URL (HTTPS or localhost)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                autoCorrectEnabled = false
+                            )
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = editingMobileRunKey,
+                            onValueChange = {
+                                hasEditedMobileRunKey = true
+                                editingMobileRunKey = it
+                                syncMobileRunLive(editingMobileRunUrl, it)
+                                mobileRunDebounceJob?.cancel()
+                                mobileRunDebounceJob = coroutineScope.launch {
+                                    delay(400L)
+                                    dataStore?.setMobileRunApiKey(it)
+                                }
+                            },
+                            label = { Text("Bridge API Key (Encrypted)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false
+                            ),
+                            visualTransformation = if (showMobileRunKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showMobileRunKey = !showMobileRunKey }) {
+                                    Icon(
+                                        imageVector = if (showMobileRunKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (showMobileRunKey) "Hide API Key" else "Show API Key"
+                                    )
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -1698,6 +1835,11 @@ fun SettingsScreen(
                         memoryRepository?.wipeAllDataAndCredentials()
                         editingKey = ""
                         editingUrl = "https://api.openai.com/v1/chat/completions"
+                        editingWhisperKey = ""
+                        editingWhisperUrl = WhisperSttProvider.DEFAULT_ENDPOINT_URL
+                        editingWhisperModel = WhisperSttProvider.DEFAULT_MODEL
+                        editingMobileRunUrl = ""
+                        editingMobileRunKey = ""
                         memoryStatusMessage = "All memory, credentials, and settings wiped."
                         refreshDiagnostics()
                     }

@@ -143,7 +143,15 @@ fun ChatScreen(
                     followUpTimerJob?.cancel()
                     inputText = partialText
                     voiceStatus = "Listening: $partialText"
-                    if (isSpeaking && ExitIntentGate.isExitCommand(partialText)) {
+                    val isTaskActive = orchestrator.state.value.currentState in setOf(
+                        ExecutionState.PLANNING,
+                        ExecutionState.UNDERSTANDING,
+                        ExecutionState.WAITING_APPROVAL,
+                        ExecutionState.RUNNING,
+                        ExecutionState.VERIFYING,
+                        ExecutionState.RECOVERING
+                    )
+                    if ((isSpeaking || isTaskActive) && ExitIntentGate.isExitCommand(partialText)) {
                         ttsManager?.stop()
                         isSpeaking = false
                         isListening = false
@@ -166,7 +174,10 @@ fun ChatScreen(
                         WakeWordService.resumeAfterActiveSession(context)
                         return@launch
                     }
-                    if (!wasListening && result.text.isBlank()) return@launch
+                    if (!wasListening && result.text.isBlank()) {
+                        WakeWordService.resumeAfterActiveSession(context)
+                        return@launch
+                    }
                     if (result.text.isNotBlank()) {
                         if (isSpeaking && ExitIntentGate.isExitCommand(result.text)) {
                             ttsManager?.stop()
