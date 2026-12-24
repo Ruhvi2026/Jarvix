@@ -391,17 +391,30 @@ class JarvixAccessibilityService : AccessibilityService() {
         }
 
         return try {
-            editableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val bounds = Rect()
+            editableNode.getBoundsInScreen(bounds)
+            if (!bounds.isEmpty) {
+                dispatchTap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+                delay(200L)
+            }
             editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             editableNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
 
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
-            val textSet = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            var textSet = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
 
-            if (textSet && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                delay(150L)
+            if (!textSet) {
+                try {
+                    val clipboard = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("jarvix_input", text))
+                    textSet = editableNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                } catch (_: Exception) {}
+            }
+
+            if (submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                delay(200L)
                 editableNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             }
 
