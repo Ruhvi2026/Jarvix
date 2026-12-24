@@ -1073,7 +1073,28 @@ class AIOrchestrator(
             }
             is UIAction.SearchInApp -> {
                 if (sysTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "System tools unavailable."
-                val (res, msg, _) = sysTools.launchAppWithSearch(action.appNameOrPackage, action.query, appResolver)
+                val (res, msg, pkg) = sysTools.launchAppWithSearch(action.appNameOrPackage, action.query, appResolver)
+                
+                // Fallback for non-native search apps (like Blinkit, Swiggy)
+                if (pkg != null && res.status == ExecutionState.COMPLETED && msg.startsWith("Opened ") && 
+                    !msg.contains("YouTube") && !msg.contains("Chrome") && !msg.contains("Google") && !msg.contains("ChatGPT")) {
+                    
+                    appendLog("Generic app launched. Executing manual search fallback...")
+                    kotlinx.coroutines.delay(1500L) // Wait for app to render
+                    
+                    // Tap search bar 
+                    val tapTarget = UiTarget(text = "Search", viewIdResourceName = "search")
+                    controller.executeAction(UIAction.Tap(tapTarget))
+                    
+                    kotlinx.coroutines.delay(1000L)
+                    
+                    // Input the text and submit
+                    val inputRes = controller.executeAction(UIAction.InputText(action.query, UiTarget(), submit = true))
+                    if (inputRes.status == ExecutionState.COMPLETED) {
+                        return inputRes.copy(traceId = traceId) to "Searched '${action.query}' manually in ${action.appNameOrPackage}."
+                    }
+                }
+                
                 res.copy(traceId = traceId) to msg
             }
             is UIAction.InAppWebSearch -> {

@@ -314,23 +314,12 @@ class JarvixAccessibilityService : AccessibilityService() {
             }
 
         val bounds = Rect()
-        val clicked = try {
+        try {
             node.getBoundsInScreen(bounds)
-            val clickableNode = findAncestor(node) { it.isClickable }
-            if (clickableNode != null) {
-                try {
-                    clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                } finally {
-                    if (clickableNode !== node) safeRecycle(clickableNode)
-                }
-            } else {
-                false
-            }
         } finally {
             safeRecycle(node)
         }
 
-        if (clicked) return ActionResult(ExecutionState.COMPLETED)
         if (!bounds.isEmpty) {
             return dispatchTap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
         }
