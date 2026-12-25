@@ -21,7 +21,7 @@ class BackgroundNormalizerAgentTest {
             )
         )
 
-        val normalized = BackgroundNormalizerAgent.normalize(raw)
+        val normalized = BackgroundNormalizerAgent.normalizeFindings(raw)
         assertEquals(1, normalized.size)
         assertEquals("Zepto Basket", normalized[0].title)
         assertEquals("Delivery ₹0", normalized[0].feesBreakdown)
