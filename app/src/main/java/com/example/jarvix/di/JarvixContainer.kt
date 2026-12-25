@@ -10,6 +10,7 @@ import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
 import com.example.jarvix.device.app.PackageManagerAppResolver
 import com.example.jarvix.device.audio.AssistantEarconPlayer
 import com.example.jarvix.device.audio.CallStateMonitor
+import com.example.jarvix.device.capture.ScreenCaptureCoordinator
 import com.example.jarvix.device.controller.ExecutionRouter
 import com.example.jarvix.device.stt.AndroidNativeSttProvider
 import com.example.jarvix.device.stt.GoogleVoiceSttProvider
@@ -18,7 +19,10 @@ import com.example.jarvix.device.stt.WhisperSttProvider
 import com.example.jarvix.device.tools.CommunicationToolsAdapter
 import com.example.jarvix.device.tools.SystemToolsAdapter
 import com.example.jarvix.device.tts.TtsManager
+import com.example.jarvix.domain.agent.AgentOperationMode
 import com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy
+import com.example.jarvix.domain.guardrails.HardGuardrailEngine
+import com.example.jarvix.domain.overlay.OverlayController
 import com.example.jarvix.domain.provider.AIProviderManager
 import com.example.jarvix.domain.provider.CloudGatewayLlmProvider
 import com.example.jarvix.domain.provider.DefaultAIProviderManager
@@ -84,6 +88,13 @@ class JarvixContainer(appContext: Context) {
     val earconPlayer: AssistantEarconPlayer = AssistantEarconPlayer()
     val ttsManager: TtsManager = TtsManager(appContext, callStateMonitor)
 
+    @Volatile
+    private var customBlockedPackages: Set<String> = emptySet()
+
+    val hardGuardrailEngine: HardGuardrailEngine = HardGuardrailEngine { customBlockedPackages }
+    val screenCaptureCoordinator: ScreenCaptureCoordinator = ScreenCaptureCoordinator()
+    val overlayController: OverlayController = EditionExecutionFactory.createOverlayController(appContext)
+
     private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     @Volatile
     private var started = false
@@ -148,6 +159,12 @@ class JarvixContainer(appContext: Context) {
                 mobileRunAdapter.apiKey = key
             }
         }
+
+        containerScope.launch {
+            ds.customBlockedPackagesFlow.collect { pkgs ->
+                customBlockedPackages = pkgs
+            }
+        }
     }
 
     fun attachToOrchestrator(orchestrator: AIOrchestrator) {
@@ -159,9 +176,19 @@ class JarvixContainer(appContext: Context) {
         orchestrator.setSystemToolsAdapter(systemToolsAdapter)
         orchestrator.setCommunicationToolsAdapter(communicationToolsAdapter)
         orchestrator.setCallStateMonitor(callStateMonitor)
+        orchestrator.setHardGuardrailEngine(hardGuardrailEngine)
+        orchestrator.setScreenCaptureCoordinator(screenCaptureCoordinator)
+        orchestrator.setOverlayController(overlayController)
+
+        containerScope.launch {
+            memoryRepository.systemMemoryDataStore.agentOperationModeFlow.collect { modeKey ->
+                orchestrator.setOperationMode(AgentOperationMode.fromKey(modeKey))
+            }
+        }
     }
 
     fun release() {
+        overlayController.hideAll()
         containerScope.cancel()
         earconPlayer.release()
         ttsManager.release()

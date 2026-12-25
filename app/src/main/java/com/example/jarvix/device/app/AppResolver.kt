@@ -42,6 +42,11 @@ interface AppResolver {
      * Number of currently cached installed launchable apps.
      */
     fun getCachedInstalledAppCount(): Int = 0
+
+    /**
+     * Lists installed music / media player apps (YouTube, YouTube Music, Spotify, JioSaavn, etc.).
+     */
+    fun getInstalledMusicApps(): List<InstalledAppEntry> = emptyList()
 }
 
 /**
@@ -450,5 +455,65 @@ class PackageManagerAppResolver(
             if (maxLen == 0) return 1.0
             return 1.0 - (levenshteinDistance(normA, normB).toDouble() / maxLen)
         }
+
+        private val PREFERRED_MUSIC_PACKAGES = listOf(
+            "com.google.android.youtube",
+            "com.google.android.apps.youtube.music",
+            "com.spotify.music",
+            "com.jio.media.jiobeats",
+            "com.bsbportal.music",
+            "com.gaana",
+            "com.apple.android.music",
+            "com.amazon.mp3",
+            "com.soundcloud.android",
+            "com.hungama.myplay.activity"
+        )
+    }
+
+    override fun getInstalledMusicApps(): List<InstalledAppEntry> {
+        val ctx = context ?: return emptyList()
+        val pm = ctx.packageManager
+        val discovered = linkedMapOf<String, InstalledAppEntry>()
+
+        fun addIfInstalled(packageName: String) {
+            if (discovered.containsKey(packageName)) return
+            try {
+                val info = pm.getApplicationInfo(packageName, 0)
+                val label = pm.getApplicationLabel(info).toString().ifBlank { packageName.substringAfterLast('.') }
+                discovered[packageName] = InstalledAppEntry(
+                    packageName = packageName,
+                    displayLabel = label,
+                    normalizedLabel = normalize(label)
+                )
+            } catch (_: Exception) {
+            }
+        }
+
+        // Priority order: YouTube, YouTube Music, Spotify, and popular players
+        PREFERRED_MUSIC_PACKAGES.forEach { addIfInstalled(it) }
+
+        // Dynamic discovery via CATEGORY_APP_MUSIC
+        try {
+            val musicIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_APP_MUSIC)
+            }
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(musicIntent, 0).forEach { ri ->
+                ri.activityInfo?.packageName?.let { addIfInstalled(it) }
+            }
+        } catch (_: Exception) {
+        }
+
+        // Dynamic discovery via MEDIA_PLAY_FROM_SEARCH
+        try {
+            val playIntent = Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(playIntent, 0).forEach { ri ->
+                ri.activityInfo?.packageName?.let { addIfInstalled(it) }
+            }
+        } catch (_: Exception) {
+        }
+
+        return discovered.values.toList()
     }
 }

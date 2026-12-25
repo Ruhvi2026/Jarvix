@@ -74,7 +74,31 @@ sealed interface UIAction {
 
     data class SearchInApp(val appNameOrPackage: String, val query: String) : UIAction
 
+    data class PlayMedia(val query: String, val appNameOrPackage: String? = null) : UIAction
+
     data class InAppWebSearch(val query: String) : UIAction
 
     data object ReadActiveScreen : UIAction
+
+    // --- Closed-Loop Phone-Use Agent Actions ---
+    data class TapNormalized(
+        val xNorm: Int,
+        val yNorm: Int
+    ) : UIAction
+
+    data class GuideHighlight(
+        override val target: UiTarget? = null,
+        val xNorm: Int? = null,
+        val yNorm: Int? = null,
+        val label: String
+    ) : UIAction
+
+    data class HandoverUser(
+        val reasonType: String,
+        val message: String
+    ) : UIAction
+
+    data class RequestScreenshot(
+        val reason: String
+    ) : UIAction
 }

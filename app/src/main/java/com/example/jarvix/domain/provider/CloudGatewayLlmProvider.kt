@@ -91,27 +91,15 @@ class CloudGatewayLlmProvider(
 
         var connection: HttpURLConnection? = null
         try {
-            connection = openJsonPostConnection(targetUrl, key, timeoutMillis)
+            val effectiveTimeout = options.timeoutMillis ?: timeoutMillis
+            connection = openJsonPostConnection(targetUrl, key, effectiveTimeout)
 
-            val requestJson = JSONObject().apply {
-                put("model", targetModel)
-                put("stream", true)
-                put("temperature", options.temperature)
-                options.maxTokens?.let { put("max_tokens", it) }
-
-                val messagesArray = JSONArray()
-                if (!options.systemInstruction.isNullOrBlank()) {
-                    messagesArray.put(JSONObject().apply {
-                        put("role", "system")
-                        put("content", options.systemInstruction)
-                    })
-                }
-                messagesArray.put(JSONObject().apply {
-                    put("role", "user")
-                    put("content", prompt)
-                })
-                put("messages", messagesArray)
-            }
+            val requestJson = buildChatCompletionRequestJson(
+                prompt = prompt,
+                options = options,
+                model = targetModel,
+                stream = true
+            )
 
             OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
                 writer.write(requestJson.toString())
@@ -236,6 +224,55 @@ class CloudGatewayLlmProvider(
         internal fun formatAuthorizationHeader(apiKey: String): String {
             val clean = apiKey.trim()
             return if (clean.startsWith("Bearer ", ignoreCase = true)) clean else "Bearer $clean"
+        }
+
+        /**
+         * Builds an OpenAI-compatible chat completion JSON payload, automatically promoting
+         * the user message to multimodal `content` parts when [LlmOptions.images] is non-empty.
+         */
+        internal fun buildChatCompletionRequestJson(
+            prompt: String,
+            options: LlmOptions,
+            model: String,
+            stream: Boolean = true
+        ): JSONObject {
+            return JSONObject().apply {
+                put("model", model)
+                put("stream", stream)
+                put("temperature", options.temperature)
+                options.maxTokens?.let { put("max_tokens", it) }
+
+                val messagesArray = JSONArray()
+                if (!options.systemInstruction.isNullOrBlank()) {
+                    messagesArray.put(JSONObject().apply {
+                        put("role", "system")
+                        put("content", options.systemInstruction)
+                    })
+                }
+                messagesArray.put(JSONObject().apply {
+                    put("role", "user")
+                    if (options.images.isEmpty()) {
+                        put("content", prompt)
+                    } else {
+                        val contentParts = JSONArray()
+                        contentParts.put(JSONObject().apply {
+                            put("type", "text")
+                            put("text", prompt)
+                        })
+                        options.images.forEach { image ->
+                            contentParts.put(JSONObject().apply {
+                                put("type", "image_url")
+                                put("image_url", JSONObject().apply {
+                                    put("url", "data:${image.mimeType};base64,${image.base64Data}")
+                                    put("detail", image.detail)
+                                })
+                            })
+                        }
+                        put("content", contentParts)
+                    }
+                })
+                put("messages", messagesArray)
+            }
         }
 
         private fun openJsonPostConnection(targetUrl: String, apiKey: String?, timeoutMillis: Int): HttpURLConnection {

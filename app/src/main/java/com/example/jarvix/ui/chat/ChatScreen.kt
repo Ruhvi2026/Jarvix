@@ -77,12 +77,15 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.jarvix.BuildConfig
 import com.example.jarvix.data.repository.MemoryRepository
 import com.example.jarvix.di.createDefaultProviderManager
 import com.example.jarvix.device.audio.AssistantEarconPlayer
 import com.example.jarvix.device.audio.CallStateMonitor
 import com.example.jarvix.device.stt.SttManager
 import com.example.jarvix.device.tts.TtsManager
+import com.example.jarvix.domain.agent.AgentOperationMode
+import com.example.jarvix.domain.agent.AgentPauseReason
 import com.example.jarvix.domain.intent.ExitIntentGate
 import com.example.jarvix.domain.model.ExecutionState
 import com.example.jarvix.domain.provider.AIProviderManager
@@ -147,6 +150,8 @@ fun ChatScreen(
                         ExecutionState.PLANNING,
                         ExecutionState.UNDERSTANDING,
                         ExecutionState.WAITING_APPROVAL,
+                        ExecutionState.HARD_PAUSED,
+                        ExecutionState.HANDOVER_USER,
                         ExecutionState.RUNNING,
                         ExecutionState.VERIFYING,
                         ExecutionState.RECOVERING
@@ -516,6 +521,25 @@ fun ChatScreen(
             Column(modifier = Modifier.padding(14.dp)) {
                 Text("Orchestrator State: ${state.currentState.name}", style = MaterialTheme.typography.bodyLarge)
                 Text("Active Adapter: ${state.activeAdapterName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                if (BuildConfig.IS_POWER_EDITION) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Agent Mode:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        AgentOperationMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = state.operationMode == mode,
+                                onClick = {
+                                    orchestrator.setOperationMode(mode)
+                                    coroutineScope.launch { dataStore?.setAgentOperationMode(mode.key) }
+                                },
+                                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
                 if (state.currentTask.isNotEmpty()) {
                     Text("Current Task: ${state.currentTask}", style = MaterialTheme.typography.bodyMedium)
                 }
@@ -545,8 +569,31 @@ fun ChatScreen(
             }
         }
 
-        // Approval Gate Banner when WAITING_APPROVAL
-        if (state.currentState == ExecutionState.WAITING_APPROVAL) {
+        // Approval / Handover / Guardrail Pause Banner
+        if (state.currentState in setOf(
+                ExecutionState.WAITING_APPROVAL,
+                ExecutionState.HARD_PAUSED,
+                ExecutionState.HANDOVER_USER
+            )
+        ) {
+            val bannerTitle = when (state.currentState) {
+                ExecutionState.HARD_PAUSED -> when (state.pauseReason) {
+                    AgentPauseReason.BANKING_BLOCKED -> "Protected Screen — Paused"
+                    AgentPauseReason.PAYMENT_CONFIRM -> "Payment Blocked"
+                    AgentPauseReason.NETWORK_LOST -> "Network Disconnected"
+                    AgentPauseReason.FLAG_SECURE_BLOCKED -> "Protected Window (FLAG_SECURE)"
+                    else -> "Agent Paused"
+                }
+                ExecutionState.HANDOVER_USER -> "Manual Action Required"
+                else -> "Approval Required"
+            }
+            val primaryText = when (state.currentState) {
+                ExecutionState.HANDOVER_USER -> "Continue"
+                ExecutionState.HARD_PAUSED -> if (state.pauseReason == AgentPauseReason.NETWORK_LOST) "Retry" else "Resume"
+                else -> if (state.operationMode == AgentOperationMode.GUIDE) "Done, Next" else "Approve"
+            }
+            val secondaryText = if (state.currentState == ExecutionState.WAITING_APPROVAL) "Reject" else "Stop"
+
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -563,7 +610,7 @@ fun ChatScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Approval Required",
+                            text = bannerTitle,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onErrorContainer
@@ -578,10 +625,10 @@ fun ChatScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { orchestrator.approvePendingTask() }) {
-                            Text("Approve")
+                            Text(primaryText)
                         }
                         OutlinedButton(onClick = { orchestrator.rejectPendingTask() }) {
-                            Text("Reject")
+                            Text(secondaryText)
                         }
                     }
                 }
@@ -718,6 +765,8 @@ fun ChatScreen(
                 ExecutionState.PLANNING,
                 ExecutionState.UNDERSTANDING,
                 ExecutionState.WAITING_APPROVAL,
+                ExecutionState.HARD_PAUSED,
+                ExecutionState.HANDOVER_USER,
                 ExecutionState.RUNNING,
                 ExecutionState.VERIFYING,
                 ExecutionState.RECOVERING

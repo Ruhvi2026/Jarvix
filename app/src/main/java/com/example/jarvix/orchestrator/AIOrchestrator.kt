@@ -2,6 +2,7 @@ package com.example.jarvix.orchestrator
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.jarvix.accessibility.JarvixAccessibilityService
 import com.example.jarvix.data.datastore.CallConfirmationMode
 import com.example.jarvix.data.datastore.SearchEngine
 import com.example.jarvix.data.repository.MemoryRepository
@@ -10,16 +11,23 @@ import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
 import com.example.jarvix.device.app.AppResolver
 import com.example.jarvix.device.app.PackageManagerAppResolver
 import com.example.jarvix.device.audio.CallStateMonitor
+import com.example.jarvix.device.capture.ScreenCaptureCoordinator
 import com.example.jarvix.device.controller.ExecutionRouter
 import com.example.jarvix.device.tools.CommunicationToolsAdapter
 import com.example.jarvix.device.tools.ContactMatch
 import com.example.jarvix.device.tools.SystemToolsAdapter
 import com.example.jarvix.domain.DeviceController
+import com.example.jarvix.domain.agent.AgentOperationMode
+import com.example.jarvix.domain.agent.AgentPauseReason
+import com.example.jarvix.domain.agent.GuideOverlayHint
+import com.example.jarvix.domain.agent.PauseResolution
+import com.example.jarvix.domain.agent.PhoneUseAgentLoop
 import com.example.jarvix.domain.autonomy.AutonomyPolicy
 import com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy
 import com.example.jarvix.domain.autonomy.DefaultToolRegistry
 import com.example.jarvix.domain.autonomy.Tool
 import com.example.jarvix.domain.autonomy.ToolRegistry
+import com.example.jarvix.domain.guardrails.HardGuardrailEngine
 import com.example.jarvix.domain.intent.DefaultIntentClassifier
 import com.example.jarvix.domain.intent.ExitIntentGate
 import com.example.jarvix.domain.intent.IntentClassifier
@@ -32,6 +40,8 @@ import com.example.jarvix.domain.model.ExecutionState
 import com.example.jarvix.domain.model.ScreenObservation
 import com.example.jarvix.domain.model.UIAction
 import com.example.jarvix.domain.model.UiTarget
+import com.example.jarvix.domain.overlay.NoOpOverlayController
+import com.example.jarvix.domain.overlay.OverlayController
 import com.example.jarvix.domain.planner.AgentPlanner
 import com.example.jarvix.domain.planner.DefaultAgentPlanner
 import com.example.jarvix.domain.planner.ExecutionPlan
@@ -114,7 +124,10 @@ data class OrchestratorState(
     val latestSpokenReply: String? = null,
     val spokenReplyId: Long = 0L,
     val spokenReplyMode: SpokenReplyMode = SpokenReplyMode.NONE,
-    val isInstantActionReply: Boolean = false
+    val isInstantActionReply: Boolean = false,
+    val operationMode: AgentOperationMode = AgentOperationMode.DRIVE,
+    val pauseReason: AgentPauseReason = AgentPauseReason.NONE,
+    val guideHint: GuideOverlayHint? = null
 )
 
 private data class PendingExecution(
@@ -150,6 +163,10 @@ class AIOrchestrator(
     @Volatile private var callStateMonitor: CallStateMonitor? = null
     @Volatile private var pendingVoiceCall: PendingVoiceCall? = null
     @Volatile private var activeContextSnapshot: ActiveContextSnapshot? = null
+    @Volatile private var hardGuardrailEngine: HardGuardrailEngine = HardGuardrailEngine()
+    @Volatile private var screenCaptureCoordinator: ScreenCaptureCoordinator = ScreenCaptureCoordinator()
+    @Volatile private var overlayController: OverlayController = NoOpOverlayController
+    @Volatile private var activeAgentLoop: PhoneUseAgentLoop? = null
 
     private val conversationHistory = ArrayDeque<Pair<String, String>>()
 
@@ -165,6 +182,15 @@ class AIOrchestrator(
     fun setSystemToolsAdapter(adapter: SystemToolsAdapter) { this.systemToolsAdapter = adapter }
     fun setCommunicationToolsAdapter(adapter: CommunicationToolsAdapter) { this.communicationToolsAdapter = adapter }
     fun setCallStateMonitor(monitor: CallStateMonitor) { this.callStateMonitor = monitor }
+    fun setHardGuardrailEngine(engine: HardGuardrailEngine) { this.hardGuardrailEngine = engine }
+    fun setScreenCaptureCoordinator(coordinator: ScreenCaptureCoordinator) { this.screenCaptureCoordinator = coordinator }
+    fun setOverlayController(controller: OverlayController) {
+        this.overlayController = controller
+        controller.setOnStopRequested { cancelTask() }
+    }
+    fun setOperationMode(mode: AgentOperationMode) {
+        _state.update { it.copy(operationMode = mode) }
+    }
 
     fun clearChatHistory() {
         synchronized(conversationHistory) { conversationHistory.clear() }
@@ -322,6 +348,8 @@ class AIOrchestrator(
             ExecutionState.PLANNING,
             ExecutionState.UNDERSTANDING,
             ExecutionState.WAITING_APPROVAL,
+            ExecutionState.HARD_PAUSED,
+            ExecutionState.HANDOVER_USER,
             ExecutionState.RUNNING,
             ExecutionState.VERIFYING,
             ExecutionState.RECOVERING
@@ -432,7 +460,22 @@ class AIOrchestrator(
                             executeRemainingSteps(trimmedTask, controller, decision.plan, 0, obs, false)
                             return@launch
                         }
+                        is LlmRouteDecision.StartUiAgent -> {
+                            appendLog("AI routed to Closed-Loop Phone-Use Agent: ${decision.goal}")
+                            runClosedLoopUiAgent(decision.goal, activeLlm, cloudModel)
+                            return@launch
+                        }
                         LlmRouteDecision.AnswerAsConversation -> {
+                            val localPlan = agentPlanner.createPlan(trimmedTask, null, appResolver)
+                            if (localPlan.isExecutable && localPlan.steps.any { it.action is UIAction.PlayMedia }) {
+                                appendLog("Local media-play override: executing ${localPlan.steps.first().description}")
+                                val controller = getController()
+                                val obs = try { controller.observeScreen() } catch (_: Exception) {
+                                    ScreenObservation(emptyList(), 0, 0, 0f, 0, errorCode = ErrorCode.OBSERVATION_UNAVAILABLE)
+                                }
+                                executeRemainingSteps(trimmedTask, controller, localPlan, 0, obs, false)
+                                return@launch
+                            }
                             handleConversation(trimmedTask, UserIntent.Conversation(trimmedTask), activeLlm)
                             return@launch
                         }
@@ -670,6 +713,23 @@ class AIOrchestrator(
     }
 
     fun approvePendingTask() {
+        val pausedStates = setOf(
+            ExecutionState.WAITING_APPROVAL,
+            ExecutionState.HARD_PAUSED,
+            ExecutionState.HANDOVER_USER
+        )
+        val agentLoop = activeAgentLoop
+        if (agentLoop != null && _state.value.currentState in pausedStates) {
+            _state.update {
+                it.copy(
+                    pendingApprovalDescription = null,
+                    pauseReason = AgentPauseReason.NONE,
+                    guideHint = null
+                )
+            }
+            agentLoop.resolvePause(PauseResolution.RESUME)
+            return
+        }
         val voiceCall = pendingVoiceCall
         if (voiceCall is PendingVoiceCall.Confirm) {
             pendingVoiceCall = null
@@ -706,6 +766,23 @@ class AIOrchestrator(
     }
 
     fun rejectPendingTask() {
+        val pausedStates = setOf(
+            ExecutionState.WAITING_APPROVAL,
+            ExecutionState.HARD_PAUSED,
+            ExecutionState.HANDOVER_USER
+        )
+        val agentLoop = activeAgentLoop
+        if (agentLoop != null && _state.value.currentState in pausedStates) {
+            _state.update {
+                it.copy(
+                    pendingApprovalDescription = null,
+                    pauseReason = AgentPauseReason.NONE,
+                    guideHint = null
+                )
+            }
+            agentLoop.resolvePause(PauseResolution.CANCEL)
+            return
+        }
         val hadVoiceCall = pendingVoiceCall != null
         pendingVoiceCall = null
         val pending = pendingExecution
@@ -719,6 +796,93 @@ class AIOrchestrator(
                 pendingApprovalDescription = null,
                 logMessages = (it.logMessages + "User rejected high-risk action. Task cancelled.").takeLast(MAX_LOG_LINES)
             )
+        }
+    }
+
+    private suspend fun runClosedLoopUiAgent(
+        goal: String,
+        llmProvider: LlmProvider,
+        modelName: String?
+    ) {
+        val controller = getController()
+        val adapterName = (controller as? ExecutionRouter)?.getActiveAdapter()?.javaClass?.simpleName
+            ?: if (controller is ExecutionRouter) "None Available" else controller.javaClass.simpleName
+        val ds = memoryRepository?.systemMemoryDataStore
+        val mode = ds?.agentOperationModeFlow?.firstOrNull()?.let { AgentOperationMode.fromKey(it) }
+            ?: _state.value.operationMode
+        val strictConfirm = ds?.strictActionConfirmationFlow?.firstOrNull() ?: true
+
+        _state.update {
+            it.copy(
+                activeAdapterName = adapterName,
+                operationMode = mode,
+                pauseReason = AgentPauseReason.NONE,
+                guideHint = null
+            )
+        }
+
+        val loop = PhoneUseAgentLoop(
+            guardrailEngine = hardGuardrailEngine,
+            captureCoordinator = screenCaptureCoordinator,
+            overlayController = overlayController,
+            liveForegroundPackageProvider = { JarvixAccessibilityService.foregroundPackageFlow.value }
+        )
+        activeAgentLoop = loop
+
+        try {
+            var lastSpokenPauseReason: AgentPauseReason? = null
+            val result = loop.run(
+                goal = goal,
+                controller = controller,
+                llmProvider = llmProvider,
+                modelName = modelName,
+                mode = mode,
+                appResolver = appResolver,
+                strictConfirmation = strictConfirm
+            ) { update ->
+                _state.update { cur ->
+                    val nextLogs = if (!update.logLine.isNullOrBlank()) {
+                        (cur.logMessages + update.logLine).takeLast(MAX_LOG_LINES)
+                    } else {
+                        cur.logMessages
+                    }
+                    cur.copy(
+                        currentState = update.state,
+                        currentStepIndex = update.stepIndex,
+                        totalSteps = update.maxSteps,
+                        pauseReason = update.pauseReason,
+                        pendingApprovalDescription = update.pendingMessage,
+                        guideHint = update.guideHint,
+                        logMessages = nextLogs
+                    )
+                }
+                if ((update.state == ExecutionState.HARD_PAUSED || update.state == ExecutionState.HANDOVER_USER) &&
+                    !update.pendingMessage.isNullOrBlank() &&
+                    lastSpokenPauseReason != update.pauseReason
+                ) {
+                    lastSpokenPauseReason = update.pauseReason
+                    appendChatMessage(ChatRole.ASSISTANT, update.pendingMessage)
+                    emitSpokenReply(update.pendingMessage, SpokenReplyMode.NONE)
+                } else if (update.state == ExecutionState.RUNNING) {
+                    lastSpokenPauseReason = null
+                }
+            }
+
+            appendChatMessage(ChatRole.ASSISTANT, result.summary)
+            appendLog("Closed-Loop Agent finished [${result.finalState}]: ${result.summary}")
+            _state.update {
+                it.copy(
+                    currentState = result.finalState,
+                    pauseReason = result.pauseReason,
+                    pendingApprovalDescription = null,
+                    guideHint = null
+                )
+            }
+            emitSpokenReply(result.summary, SpokenReplyMode.FOLLOW_UP_3S)
+            memoryRepository?.recordCheckpoint(goal, result.finalState.name, result.summary)
+        } finally {
+            activeAgentLoop = null
+            overlayController.hideAll()
         }
     }
 
@@ -993,6 +1157,7 @@ class AIOrchestrator(
         is UIAction.ReadActiveScreen,
         is UIAction.TakeScreenshot,
         is UIAction.SystemGlobal,
+        is UIAction.PlayMedia,
         is UIAction.SearchInApp -> true
         else -> false
     }
@@ -1070,6 +1235,33 @@ class AIOrchestrator(
             is UIAction.LaunchTarget -> {
                 val res = controller.executeAction(action).let { r -> if (r.traceId.isBlank()) r.copy(traceId = traceId) else r }
                 res to null
+            }
+            is UIAction.PlayMedia -> {
+                if (sysTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "System tools unavailable."
+                val defaultMusicPkg = memoryRepository?.systemMemoryDataStore?.defaultMusicAppFlow?.firstOrNull()
+                val (res, msg, followUpPkg) = sysTools.playMedia(action.query, action.appNameOrPackage, defaultMusicPkg, appResolver)
+                if (followUpPkg == "com.google.android.youtube" && res.status == ExecutionState.COMPLETED) {
+                    appendLog("YouTube search opened for '${action.query}'; attempting auto-play of first result...")
+                    kotlinx.coroutines.delay(1800L)
+                    val liveObs = controller.observeScreen()
+                    val firstVideoStep = PlanStep(
+                        stepId = 99,
+                        description = "Tap first matching video result for '${action.query}'",
+                        action = UIAction.Tap(
+                            UiTarget(
+                                contentDescription = action.query,
+                                alternativeLabels = listOf("video", "Play", action.query)
+                            )
+                        ),
+                        targetHint = StepTargetHint.FIRST_VIDEO_RESULT
+                    )
+                    val tapAction = resolveActionTarget(firstVideoStep, liveObs)
+                    val tapRes = controller.executeAction(tapAction)
+                    if (tapRes.status == ExecutionState.COMPLETED) {
+                        return tapRes.copy(traceId = traceId) to "Playing '${action.query}' on YouTube."
+                    }
+                }
+                res.copy(traceId = traceId) to msg
             }
             is UIAction.SearchInApp -> {
                 if (sysTools == null) return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to "System tools unavailable."
@@ -1209,16 +1401,25 @@ class AIOrchestrator(
     }
 
     fun cancelTask() {
-        val isWaitingApproval = _state.value.currentState == ExecutionState.WAITING_APPROVAL
-        if (activeJob?.isActive == true || isWaitingApproval) {
+        val isPausedOrWaiting = _state.value.currentState in setOf(
+            ExecutionState.WAITING_APPROVAL,
+            ExecutionState.HARD_PAUSED,
+            ExecutionState.HANDOVER_USER
+        )
+        if (activeJob?.isActive == true || isPausedOrWaiting || activeAgentLoop != null) {
             val currentTask = _state.value.currentTask
             pendingExecution = null
             pendingVoiceCall = null
+            activeAgentLoop?.resolvePause(PauseResolution.CANCEL)
+            activeAgentLoop = null
+            overlayController.hideAll()
             activeJob?.cancel()
             _state.update {
                 it.copy(
                     currentState = ExecutionState.CANCELLED,
                     pendingApprovalDescription = null,
+                    pauseReason = AgentPauseReason.NONE,
+                    guideHint = null,
                     streamingResponse = "",
                     logMessages = (it.logMessages + "Task was cancelled by user.").takeLast(MAX_LOG_LINES)
                 )
@@ -1235,6 +1436,10 @@ class AIOrchestrator(
 
     private fun formatAction(action: UIAction): String = when (action) {
         is UIAction.Tap -> "Tap(target=${action.target.text ?: action.target.contentDescription ?: action.target.viewIdResourceName ?: "target"})"
+        is UIAction.TapNormalized -> "TapXY(${action.xNorm}, ${action.yNorm})"
+        is UIAction.GuideHighlight -> "Guide(${action.label})"
+        is UIAction.HandoverUser -> "Handover(${action.reasonType})"
+        is UIAction.RequestScreenshot -> "RequestScreenshot(${action.reason})"
         is UIAction.LongPress -> "LongPress(target=${action.target.text ?: action.target.contentDescription ?: "target"})"
         is UIAction.InputText -> {
             val lowerTarget = action.target.allCandidateLabels().joinToString(" ").lowercase()
@@ -1256,6 +1461,7 @@ class AIOrchestrator(
         is UIAction.SendSms -> "SendSms(${action.contactOrNumber})"
         is UIAction.SendWhatsAppMessage -> "SendWhatsApp(${action.contact})"
         is UIAction.OpenMapsNavigation -> "Navigate(${action.destination})"
+        is UIAction.PlayMedia -> "PlayMedia('${action.query}', app=${action.appNameOrPackage ?: "default"})"
         is UIAction.SearchInApp -> "SearchInApp(${action.appNameOrPackage}, '${action.query}')"
         is UIAction.InAppWebSearch -> "InAppWebSearch('${action.query}')"
         is UIAction.ReadActiveScreen -> "ReadActiveScreen"

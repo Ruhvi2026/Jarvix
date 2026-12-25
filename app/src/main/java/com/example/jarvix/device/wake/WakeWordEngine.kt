@@ -585,11 +585,11 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
 
 enum class WakeWordEngineMode(val key: String, val label: String) {
     LEGACY_SPEECH_RECOGNIZER("legacy_speech_recognizer", "SpeechRecognizer (Legacy)"),
-    VAD_ACOUSTIC("vad_acoustic", "Silero VAD + Acoustic (Phase 6)");
+    VAD_ACOUSTIC("vad_acoustic", "ONNX Silero VAD + Acoustic");
 
     companion object {
         fun fromKey(key: String?): WakeWordEngineMode {
-            return entries.firstOrNull { it.key == key } ?: LEGACY_SPEECH_RECOGNIZER
+            return entries.firstOrNull { it.key == key } ?: VAD_ACOUSTIC
         }
     }
 }

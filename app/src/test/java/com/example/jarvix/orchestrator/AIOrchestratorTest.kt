@@ -442,4 +442,16 @@ class AIOrchestratorTest {
             }
         )
     }
+
+    @Test
+    fun testSetOperationMode_updatesOrchestratorState() = runTest {
+        val orchestrator = AIOrchestrator(FakeDeviceController())
+        assertEquals(com.example.jarvix.domain.agent.AgentOperationMode.DRIVE, orchestrator.state.value.operationMode)
+
+        orchestrator.setOperationMode(com.example.jarvix.domain.agent.AgentOperationMode.GUIDE)
+        assertEquals(com.example.jarvix.domain.agent.AgentOperationMode.GUIDE, orchestrator.state.value.operationMode)
+
+        orchestrator.setOperationMode(com.example.jarvix.domain.agent.AgentOperationMode.DRY_RUN)
+        assertEquals(com.example.jarvix.domain.agent.AgentOperationMode.DRY_RUN, orchestrator.state.value.operationMode)
+    }
 }

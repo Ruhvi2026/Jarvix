@@ -6,6 +6,7 @@ import com.example.jarvix.domain.model.ActionResult
 import com.example.jarvix.domain.model.DeviceInfo
 import com.example.jarvix.domain.model.ErrorCode
 import com.example.jarvix.domain.model.ExecutionState
+import com.example.jarvix.domain.model.ScreenCaptureOutcome
 import com.example.jarvix.domain.model.ScreenObservation
 import com.example.jarvix.domain.model.UiTarget
 
@@ -29,6 +30,11 @@ class AccessibilityDeviceAdapter : DeviceController {
 
     override suspend fun tap(target: UiTarget): ActionResult {
         return getService()?.tap(target) ?: ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE)
+    }
+
+    override suspend fun tapNormalized(xNorm: Int, yNorm: Int): ActionResult {
+        return getService()?.tapNormalized(xNorm, yNorm)
+            ?: ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE)
     }
 
     override suspend fun longPress(target: UiTarget): ActionResult {
@@ -65,6 +71,11 @@ class AccessibilityDeviceAdapter : DeviceController {
 
     override suspend fun takeScreenshot(): ActionResult {
         return getService()?.takeScreenshotAction() ?: ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE)
+    }
+
+    override suspend fun captureScreenImage(): ScreenCaptureOutcome {
+        return getService()?.captureScreenImage()
+            ?: ScreenCaptureOutcome.Blocked(ErrorCode.CAPABILITY_UNAVAILABLE, "Accessibility service not connected")
     }
 
     override suspend fun performSystemGlobal(action: String): ActionResult {

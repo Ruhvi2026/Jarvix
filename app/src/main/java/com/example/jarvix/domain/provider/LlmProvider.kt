@@ -12,14 +12,25 @@ data class LlmChunk(
 )
 
 /**
- * Configuration options for LLM text generation requests.
+ * Base64-encoded image attachment for multimodal Vision-Language Model requests.
+ */
+data class LlmImage(
+    val base64Data: String,
+    val mimeType: String = "image/jpeg",
+    val detail: String = "auto"
+)
+
+/**
+ * Configuration options for LLM text and multimodal generation requests.
  */
 data class LlmOptions(
     val temperature: Float = 0.7f,
     val maxTokens: Int? = null,
     val systemInstruction: String? = null,
     val stopSequences: List<String> = emptyList(),
-    val modelName: String? = null
+    val modelName: String? = null,
+    val images: List<LlmImage> = emptyList(),
+    val timeoutMillis: Int? = null
 )
 
 /**

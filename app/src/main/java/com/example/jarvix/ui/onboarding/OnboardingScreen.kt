@@ -89,6 +89,7 @@ fun OnboardingScreen(
     }
     var smsOk by remember { mutableStateOf(hasPerm(Manifest.permission.SEND_SMS)) }
     var a11yOk by remember { mutableStateOf(JarvixAccessibilityService.instance != null) }
+    var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var batteryIgnored by remember {
         mutableStateOf(
             context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
@@ -113,6 +114,7 @@ fun OnboardingScreen(
         }
         smsOk = hasPerm(Manifest.permission.SEND_SMS)
         a11yOk = JarvixAccessibilityService.instance != null
+        overlayOk = Settings.canDrawOverlays(context)
         batteryIgnored = context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             roleHeld = context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
@@ -197,7 +199,7 @@ fun OnboardingScreen(
                 2 -> {
                     Text("Automation & Background Health", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text("Enable Accessibility for screenshots and app automation (YouTube, Blinkit, Camera). On Xiaomi/HyperOS, allow Unrestricted battery so \"JarviX\" keeps listening.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Enable Accessibility and Overlay so JarviX can navigate apps, show a 1-tap Stop pill, and highlight Guide targets. On Android 13–16 sideloaded APKs, if Accessibility shows 'Restricted setting', open App Info -> ⋮ -> Allow restricted settings first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.height(16.dp))
                     OnboardingCheckRow("Accessibility Service", a11yOk)
                     Spacer(modifier = Modifier.height(8.dp))
@@ -207,6 +209,24 @@ fun OnboardingScreen(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Open Accessibility Settings") }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OnboardingCheckRow("Display Over Other Apps (Stop Pill & Guide)", overlayOk)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                )
+                            } catch (_: Exception) {
+                                try { context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) } catch (_: Exception) {}
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Allow Display Over Other Apps") }
                     Spacer(modifier = Modifier.height(16.dp))
                     OnboardingCheckRow("Battery Unrestricted", batteryIgnored)
                     Spacer(modifier = Modifier.height(8.dp))

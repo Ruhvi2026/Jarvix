@@ -459,15 +459,17 @@ class DefaultAgentPlanner : AgentPlanner {
             }
         }
 
-        // Standalone "play <song>" -> YouTube search + play!
+        // Standalone "play <song>" -> Direct PlayMedia intent (respects user's default music app)
         if (lower.startsWith("play ")) {
             val q = cleanMediaQuery(cleanTask.substring(5).trim())
-            return PlanStep(
-                stepId = 1,
-                description = "Search and play '$q' on YouTube",
-                action = UIAction.SearchInApp("youtube", q),
-                settleDelayMs = 1200L
-            )
+            if (q.isNotBlank()) {
+                return PlanStep(
+                    stepId = 1,
+                    description = "Play '$q'",
+                    action = UIAction.PlayMedia(query = q),
+                    settleDelayMs = 1500L
+                )
+            }
         }
 
         return null

@@ -43,7 +43,7 @@ class WakeWordService : Service() {
     private lateinit var wakeEngine: WakeWordEngine
     private val earconPlayer = AssistantEarconPlayer()
     private var manuallyPaused = false
-    private var currentEngineModeKey: String = WakeWordEngineMode.LEGACY_SPEECH_RECOGNIZER.key
+    private var currentEngineModeKey: String = WakeWordEngineMode.VAD_ACOUSTIC.key
     private var isListeningStarted = false
 
     override fun onCreate() {

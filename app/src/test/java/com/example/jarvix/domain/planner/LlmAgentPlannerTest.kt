@@ -67,4 +67,89 @@ class LlmAgentPlannerTest {
         assertEquals("blinkit", search.appNameOrPackage)
         assertEquals("apples", search.query)
     }
+
+    @Test
+    fun parseUiStepJson_supportsTapNodeTapXyHandoverAndDone() {
+        val node = com.example.jarvix.domain.model.UiElement(
+            text = "Checkout",
+            contentDescription = null,
+            viewIdResourceName = "btn_checkout",
+            className = "android.widget.Button",
+            bounds = android.graphics.Rect(10, 20, 110, 80),
+            isClickable = true,
+            isEditable = false,
+            isScrollable = false
+        )
+        val nodeMap = mapOf(3 to node)
+
+        val tapNode = LlmAgentPlanner.parseUiStepJson(
+            """{"action":"tap_node","node_id":3,"reason":"Tap checkout"}""",
+            nodeMap
+        ) as UiStepDecision.ExecuteAction
+        assertTrue(tapNode.action is UIAction.Tap)
+        assertEquals("Checkout", (tapNode.action as UIAction.Tap).target.text)
+
+        val tapXy = LlmAgentPlanner.parseUiStepJson(
+            """{"action":"tap_xy","x":500,"y":750,"reason":"Tap canvas"}""",
+            nodeMap
+        ) as UiStepDecision.ExecuteAction
+        val xy = tapXy.action as UIAction.TapNormalized
+        assertEquals(500, xy.xNorm)
+        assertEquals(750, xy.yNorm)
+
+        val handover = LlmAgentPlanner.parseUiStepJson(
+            """{"action":"handover_user","type":"captcha","message":"Solve CAPTCHA"}""",
+            nodeMap
+        ) as UiStepDecision.ExecuteAction
+        assertEquals("captcha", (handover.action as UIAction.HandoverUser).reasonType)
+
+        val done = LlmAgentPlanner.parseUiStepJson(
+            """{"action":"done","summary":"All finished"}""",
+            nodeMap
+        ) as UiStepDecision.Done
+        assertEquals("All finished", done.summary)
+    }
+
+    @Test
+    fun routeWithLlm_uiAgent_returnsStartUiAgent() = kotlinx.coroutines.test.runTest {
+        val provider = object : com.example.jarvix.domain.provider.LlmProvider {
+            override fun getProviderId() = "test"
+            override fun getProviderName() = "Test"
+            override suspend fun isAvailable() = true
+            override suspend fun generateResponse(
+                prompt: String,
+                options: com.example.jarvix.domain.provider.LlmOptions
+            ): String = """{"tool":"ui_agent","goal":"Order biryani on Zomato up to cart"}"""
+
+            override suspend fun generateResponseStream(
+                prompt: String,
+                options: com.example.jarvix.domain.provider.LlmOptions
+            ) = kotlinx.coroutines.flow.flowOf(
+                com.example.jarvix.domain.provider.LlmChunk(generateResponse(prompt, options), true)
+            )
+        }
+
+        val decision = LlmAgentPlanner.routeWithLlm("Zomato khule biryani cart e add koro", provider)
+        assertTrue(decision is LlmRouteDecision.StartUiAgent)
+        assertEquals("Order biryani on Zomato up to cart", (decision as LlmRouteDecision.StartUiAgent).goal)
+    }
+
+    @Test
+    fun parseToolJson_playMedia_supportsDefaultAndExplicitApp() {
+        val defaultStep = LlmAgentPlanner.parseToolJsonToPlanStep(
+            """{"tool":"play_media","query":"Kesariya"}"""
+        )
+        assertNotNull(defaultStep)
+        val defaultAction = defaultStep!!.action as UIAction.PlayMedia
+        assertEquals("Kesariya", defaultAction.query)
+        assertNull(defaultAction.appNameOrPackage)
+
+        val explicitStep = LlmAgentPlanner.parseToolJsonToPlanStep(
+            """{"tool":"play_media","query":"Tum Hi Ho","app":"youtube music"}"""
+        )
+        assertNotNull(explicitStep)
+        val explicitAction = explicitStep!!.action as UIAction.PlayMedia
+        assertEquals("Tum Hi Ho", explicitAction.query)
+        assertEquals("youtube music", explicitAction.appNameOrPackage)
+    }
 }

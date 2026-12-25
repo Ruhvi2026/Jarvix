@@ -7,7 +7,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.jarvix.domain.agent.AgentOperationMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.firstOrNull
@@ -24,6 +26,18 @@ enum class CallConfirmationMode(val key: String, val label: String) {
     companion object {
         fun fromKey(key: String?): CallConfirmationMode {
             return entries.firstOrNull { it.key == key } ?: CONFIRM_BEFORE_CALL
+        }
+    }
+}
+
+enum class ActivationMode(val key: String, val label: String) {
+    MANUAL_BUTTON("manual_button", "Button Only"),
+    WAKE_WORD("wake_word", "Wake Word"),
+    BOTH("both", "Both");
+
+    companion object {
+        fun fromKey(key: String?): ActivationMode {
+            return entries.firstOrNull { it.key == key } ?: BOTH
         }
     }
 }
@@ -62,6 +76,11 @@ class SystemMemoryDataStore(private val context: Context) {
         val WHISPER_MODEL_NAME = stringPreferencesKey("whisper_model_name")
         val MOBILERUN_BRIDGE_URL = stringPreferencesKey("mobilerun_bridge_url")
         val WAKE_WORD_ENGINE_MODE = stringPreferencesKey("wake_word_engine_mode")
+        val AGENT_OPERATION_MODE = stringPreferencesKey("agent_operation_mode")
+        val CUSTOM_BLOCKED_PACKAGES = stringSetPreferencesKey("custom_blocked_packages")
+        val STRICT_ACTION_CONFIRMATION = booleanPreferencesKey("strict_action_confirmation")
+        val DEFAULT_MUSIC_APP = stringPreferencesKey("default_music_app")
+        val ACTIVATION_MODE = stringPreferencesKey("activation_mode")
     }
 
     private val encryptedSecrets: EncryptedSecretsStore by lazy {
@@ -93,7 +112,14 @@ class SystemMemoryDataStore(private val context: Context) {
     val whisperApiKeyFlow: Flow<String> = encryptedSecrets.whisperApiKeyFlow
     val mobileRunBridgeUrlFlow: Flow<String> = safeData.map { it[MOBILERUN_BRIDGE_URL] ?: "" }
     val mobileRunApiKeyFlow: Flow<String> = encryptedSecrets.mobileRunApiKeyFlow
-    val wakeWordEngineModeFlow: Flow<String> = safeData.map { it[WAKE_WORD_ENGINE_MODE] ?: com.example.jarvix.device.wake.WakeWordEngineMode.LEGACY_SPEECH_RECOGNIZER.key }
+    val wakeWordEngineModeFlow: Flow<String> = safeData.map { it[WAKE_WORD_ENGINE_MODE] ?: com.example.jarvix.device.wake.WakeWordEngineMode.VAD_ACOUSTIC.key }
+    val agentOperationModeFlow: Flow<String> = safeData.map { it[AGENT_OPERATION_MODE] ?: AgentOperationMode.DRIVE.key }
+    val customBlockedPackagesFlow: Flow<Set<String>> = safeData.map { it[CUSTOM_BLOCKED_PACKAGES] ?: emptySet() }
+    val strictActionConfirmationFlow: Flow<Boolean> = safeData.map { it[STRICT_ACTION_CONFIRMATION] ?: true }
+    val defaultMusicAppFlow: Flow<String> = safeData.map { it[DEFAULT_MUSIC_APP] ?: DEFAULT_MUSIC_APP_AUTO }
+    val activationModeFlow: Flow<String> = safeData.map {
+        it[ACTIVATION_MODE] ?: if (it[WAKE_WORD_ENABLED] == true) ActivationMode.BOTH.key else ActivationMode.MANUAL_BUTTON.key
+    }
 
     suspend fun migrateSecretsIfNeeded() {
         encryptedSecrets.migrateLegacyCloudApiKeyIfNeeded(this)
@@ -130,9 +156,22 @@ class SystemMemoryDataStore(private val context: Context) {
     suspend fun setMobileRunBridgeUrl(url: String) { context.dataStore.edit { it[MOBILERUN_BRIDGE_URL] = url } }
     suspend fun setMobileRunApiKey(key: String) { encryptedSecrets.setMobileRunApiKey(key) }
     suspend fun setWakeWordEngineMode(modeKey: String) { context.dataStore.edit { it[WAKE_WORD_ENGINE_MODE] = modeKey } }
+    suspend fun setAgentOperationMode(modeKey: String) { context.dataStore.edit { it[AGENT_OPERATION_MODE] = modeKey } }
+    suspend fun setCustomBlockedPackages(packages: Set<String>) { context.dataStore.edit { it[CUSTOM_BLOCKED_PACKAGES] = packages } }
+    suspend fun setStrictActionConfirmation(strict: Boolean) { context.dataStore.edit { it[STRICT_ACTION_CONFIRMATION] = strict } }
+    suspend fun setDefaultMusicApp(packageName: String) { context.dataStore.edit { it[DEFAULT_MUSIC_APP] = packageName } }
+    suspend fun setActivationMode(modeKey: String) {
+        val mode = ActivationMode.fromKey(modeKey)
+        context.dataStore.edit {
+            it[ACTIVATION_MODE] = mode.key
+            it[WAKE_WORD_ENABLED] = mode != ActivationMode.MANUAL_BUTTON
+        }
+    }
 
     suspend fun wipeCredentialsAndSettings() {
         encryptedSecrets.clearAllSecrets()
         context.dataStore.edit { it.clear() }
     }
 }
+
+const val DEFAULT_MUSIC_APP_AUTO = "auto"

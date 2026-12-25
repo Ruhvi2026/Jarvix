@@ -43,7 +43,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.jarvix.BuildConfig
 import com.example.jarvix.accessibility.JarvixAccessibilityService
+import com.example.jarvix.data.datastore.ActivationMode
 import com.example.jarvix.data.datastore.CallConfirmationMode
+import com.example.jarvix.data.datastore.DEFAULT_MUSIC_APP_AUTO
 import com.example.jarvix.data.datastore.SearchEngine
 import com.example.jarvix.data.repository.MemoryRepository
 import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
@@ -53,6 +55,7 @@ import com.example.jarvix.device.stt.SttManager
 import com.example.jarvix.device.stt.WhisperSttProvider
 import com.example.jarvix.device.wake.WakeWordEngineMode
 import com.example.jarvix.di.createDefaultProviderManager
+import com.example.jarvix.domain.agent.AgentOperationMode
 import com.example.jarvix.domain.autonomy.AutonomyMode
 import com.example.jarvix.domain.autonomy.AutonomyPolicy
 import com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy
@@ -114,6 +117,9 @@ fun SettingsScreen(
     var accessibilityConnected by remember {
         mutableStateOf(accessibilityAdapter?.isServiceConnected() ?: (JarvixAccessibilityService.instance != null))
     }
+    var overlayGranted by remember {
+        mutableStateOf(Settings.canDrawOverlays(context))
+    }
     var shizukuInstalledAndRunning by remember {
         mutableStateOf(shizukuAdapter?.isShizukuInstalledAndRunning() ?: false)
     }
@@ -128,11 +134,20 @@ fun SettingsScreen(
     val cloudModelName by dataStore?.cloudModelNameFlow?.collectAsState(initial = "gpt-4o-mini") ?: remember { mutableStateOf("gpt-4o-mini") }
     val localModelUri by dataStore?.localModelUriFlow?.collectAsState(initial = "") ?: remember { mutableStateOf("") }
     val defaultSearchEngineKey by dataStore?.defaultSearchEngineFlow?.collectAsState(initial = SearchEngine.DUCKDUCKGO.key) ?: remember { mutableStateOf(SearchEngine.DUCKDUCKGO.key) }
+    val defaultMusicAppPkg by dataStore?.defaultMusicAppFlow?.collectAsState(initial = DEFAULT_MUSIC_APP_AUTO) ?: remember { mutableStateOf(DEFAULT_MUSIC_APP_AUTO) }
+    val activationModeKey by dataStore?.activationModeFlow?.collectAsState(initial = ActivationMode.MANUAL_BUTTON.key) ?: remember { mutableStateOf(ActivationMode.MANUAL_BUTTON.key) }
+    val installedMusicApps = remember(context) {
+        com.example.jarvix.device.app.PackageManagerAppResolver(context).getInstalledMusicApps()
+    }
     val callConfirmationModeKey by dataStore?.callConfirmationModeFlow?.collectAsState(initial = CallConfirmationMode.CONFIRM_BEFORE_CALL.key) ?: remember { mutableStateOf(CallConfirmationMode.CONFIRM_BEFORE_CALL.key) }
     val ttsEnabled by dataStore?.ttsEnabledFlow?.collectAsState(initial = true) ?: remember { mutableStateOf(true) }
     val handsFreeAutoListen by dataStore?.handsFreeAutoListenFlow?.collectAsState(initial = true) ?: remember { mutableStateOf(true) }
     val wakeWordEnabled by dataStore?.wakeWordEnabledFlow?.collectAsState(initial = false) ?: remember { mutableStateOf(false) }
     val briefModeEnabled by dataStore?.briefModeEnabledFlow?.collectAsState(initial = false) ?: remember { mutableStateOf(false) }
+    val agentOperationModeKey by dataStore?.agentOperationModeFlow?.collectAsState(initial = AgentOperationMode.DRIVE.key) ?: remember { mutableStateOf(AgentOperationMode.DRIVE.key) }
+    val customBlockedPackages by dataStore?.customBlockedPackagesFlow?.collectAsState(initial = emptySet()) ?: remember { mutableStateOf(emptySet()) }
+    val strictConfirmation by dataStore?.strictActionConfirmationFlow?.collectAsState(initial = true) ?: remember { mutableStateOf(true) }
+    var newBlockedPackageInput by remember { mutableStateOf("") }
 
     var hasContactsPermission by remember {
         mutableStateOf(
@@ -167,7 +182,14 @@ fun SettingsScreen(
     val whisperEndpointUrl by dataStore?.whisperEndpointUrlFlow?.collectAsState(initial = WhisperSttProvider.DEFAULT_ENDPOINT_URL) ?: remember { mutableStateOf(WhisperSttProvider.DEFAULT_ENDPOINT_URL) }
     val whisperApiKey by dataStore?.whisperApiKeyFlow?.collectAsState(initial = "") ?: remember { mutableStateOf("") }
     val whisperModelName by dataStore?.whisperModelNameFlow?.collectAsState(initial = WhisperSttProvider.DEFAULT_MODEL) ?: remember { mutableStateOf(WhisperSttProvider.DEFAULT_MODEL) }
-    val wakeWordEngineModeKey by dataStore?.wakeWordEngineModeFlow?.collectAsState(initial = WakeWordEngineMode.LEGACY_SPEECH_RECOGNIZER.key) ?: remember { mutableStateOf(WakeWordEngineMode.LEGACY_SPEECH_RECOGNIZER.key) }
+    val wakeWordEngineModeKey by dataStore?.wakeWordEngineModeFlow?.collectAsState(initial = WakeWordEngineMode.VAD_ACOUSTIC.key) ?: remember { mutableStateOf(WakeWordEngineMode.VAD_ACOUSTIC.key) }
+    val sileroModelPresent = remember(context) {
+        try {
+            context.assets.open("models/silero_vad.onnx").use { it.available() > 0 }
+        } catch (_: Exception) {
+            false
+        }
+    }
     val mobileRunBridgeUrl by dataStore?.mobileRunBridgeUrlFlow?.collectAsState(initial = "") ?: remember { mutableStateOf("") }
     val mobileRunApiKey by dataStore?.mobileRunApiKeyFlow?.collectAsState(initial = "") ?: remember { mutableStateOf("") }
 
@@ -272,6 +294,7 @@ fun SettingsScreen(
     fun refreshDiagnostics() {
         isCheckingHealth = true
         accessibilityConnected = accessibilityAdapter?.isServiceConnected() ?: (JarvixAccessibilityService.instance != null)
+        overlayGranted = Settings.canDrawOverlays(context)
         shizukuInstalledAndRunning = shizukuAdapter?.isShizukuInstalledAndRunning() ?: false
         shizukuGranted = shizukuAdapter?.isShizukuAvailable() ?: false
         hasContactsPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
@@ -1191,6 +1214,62 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
+                        text = "Default Music & Media App",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Used when you say \"play <song>\". Auto prefers YouTube, then YouTube Music.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val autoSelected = defaultMusicAppPkg == DEFAULT_MUSIC_APP_AUTO || defaultMusicAppPkg.isBlank()
+                        FilterChip(
+                            selected = autoSelected,
+                            onClick = {
+                                coroutineScope.launch { dataStore?.setDefaultMusicApp(DEFAULT_MUSIC_APP_AUTO) }
+                            },
+                            label = { Text("Auto (YouTube / YT Music)") },
+                            leadingIcon = if (autoSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null
+                        )
+                        installedMusicApps.forEach { app ->
+                            val selected = defaultMusicAppPkg == app.packageName
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    coroutineScope.launch { dataStore?.setDefaultMusicApp(app.packageName) }
+                                },
+                                label = { Text(app.displayLabel) },
+                                leadingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
                         text = "Call Confirmation Mode",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -1285,31 +1364,128 @@ fun SettingsScreen(
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Wake-Up Mode",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Choose how you want to wake JarviX up",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val activeActivationMode = ActivationMode.fromKey(activationModeKey)
+                    val isVoiceWakeSelected = activeActivationMode != ActivationMode.MANUAL_BUTTON
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                text = "\"JarviX\" / \"Jarvis\" Wake Word",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Background hands-free trigger (pauses automatically during calls)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = wakeWordEnabled,
-                            onCheckedChange = { enabled ->
-                                coroutineScope.launch { dataStore?.setWakeWordEnabled(enabled) }
+                        FilterChip(
+                            selected = isVoiceWakeSelected,
+                            onClick = {
+                                coroutineScope.launch { dataStore?.setActivationMode(ActivationMode.WAKE_WORD.key) }
                                 val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                                if (enabled && hasMic) WakeWordService.start(context) else WakeWordService.stop(context)
-                            }
+                                if (hasMic) WakeWordService.start(context)
+                            },
+                            label = { Text("Voice Wake-Up") },
+                            leadingIcon = if (isVoiceWakeSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null
                         )
+                        FilterChip(
+                            selected = !isVoiceWakeSelected,
+                            onClick = {
+                                coroutineScope.launch { dataStore?.setActivationMode(ActivationMode.MANUAL_BUTTON.key) }
+                                WakeWordService.stop(context)
+                            },
+                            label = { Text("Manual Power Button") },
+                            leadingIcon = if (!isVoiceWakeSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    if (!isVoiceWakeSelected) {
+                        Text(
+                            text = "Background microphone is OFF so videos on Facebook/YouTube never pause. Set JarviX as your default Digital Assistant below to launch with a long-press of the Power button.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(intent)
+                                } catch (_: Exception) {
+                                    try {
+                                        context.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        })
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Set JarviX as Default Digital Assistant")
+                        }
+                    } else {
+                        Text(
+                            text = if (sileroModelPresent) {
+                                "ONNX Silero VAD active — listens for \"JarviX\" / \"Jarvis\" without continuous polling."
+                            } else {
+                                "ONNX Runtime ready — add assets/models/silero_vad.onnx for neural VAD (energy VAD fallback currently active)."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val activeWakeMode = WakeWordEngineMode.fromKey(wakeWordEngineModeKey)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            WakeWordEngineMode.entries.forEach { mode ->
+                                val selected = activeWakeMode == mode
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        coroutineScope.launch { dataStore?.setWakeWordEngineMode(mode.key) }
+                                    },
+                                    label = { Text(mode.label) },
+                                    leadingIcon = if (selected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else null
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -1336,46 +1512,6 @@ fun SettingsScreen(
                                 coroutineScope.launch { dataStore?.setBriefModeEnabled(enabled) }
                             }
                         )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Wake Word Engine Mode",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Choose legacy SpeechRecognizer loop or low-power Silero VAD acoustic gating",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val activeWakeMode = WakeWordEngineMode.fromKey(wakeWordEngineModeKey)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        WakeWordEngineMode.entries.forEach { mode ->
-                            val selected = activeWakeMode == mode
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    coroutineScope.launch { dataStore?.setWakeWordEngineMode(mode.key) }
-                                },
-                                label = { Text(mode.label) },
-                                leadingIcon = if (selected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                } else null
-                            )
-                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1540,6 +1676,116 @@ fun SettingsScreen(
             }
         }
 
+        // --- SECTION 3.5: Phone-Use Agent Mode & Protected Apps (Power Edition) ---
+        if (BuildConfig.IS_POWER_EDITION) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Phone-Use Screen Agent",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Banking, UPI, password apps and payment buttons are always paused automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("Operation Mode", style = MaterialTheme.typography.labelLarge)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AgentOperationMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = agentOperationModeKey == mode.key,
+                                    onClick = {
+                                        coroutineScope.launch { dataStore?.setAgentOperationMode(mode.key) }
+                                    },
+                                    label = { Text(mode.label) }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Confirm Send / Delete / Post", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Require tap approval before irreversible or outbound actions",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = strictConfirmation,
+                                onCheckedChange = { enabled ->
+                                    coroutineScope.launch { dataStore?.setStrictActionConfirmation(enabled) }
+                                }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("Extra Excluded App Packages", style = MaterialTheme.typography.labelLarge)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = newBlockedPackageInput,
+                                onValueChange = { newBlockedPackageInput = it },
+                                label = { Text("Package (e.g. com.whatsapp)") },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val pkg = newBlockedPackageInput.trim()
+                                    if (pkg.isNotBlank()) {
+                                        coroutineScope.launch {
+                                            dataStore?.setCustomBlockedPackages(customBlockedPackages + pkg)
+                                        }
+                                        newBlockedPackageInput = ""
+                                    }
+                                },
+                                enabled = newBlockedPackageInput.isNotBlank()
+                            ) {
+                                Text("Block")
+                            }
+                        }
+                        if (customBlockedPackages.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                customBlockedPackages.sorted().forEach { pkg ->
+                                    AssistChip(
+                                        onClick = {
+                                            coroutineScope.launch {
+                                                dataStore?.setCustomBlockedPackages(customBlockedPackages - pkg)
+                                            }
+                                        },
+                                        label = { Text("$pkg ×", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // --- SECTION 4: Device & Permission Diagnostics ---
         item {
             Card(
@@ -1584,6 +1830,35 @@ fun SettingsScreen(
                                     )
                                 } catch (_: Exception) {
                                     Toast.makeText(context, "Unable to open Accessibility Settings.", Toast.LENGTH_SHORT).show()
+                                }
+                            }) {
+                                Text("Open Settings")
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (overlayGranted) "Display Over Other Apps: Granted" else "Display Over Other Apps: Disabled",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                color = if (overlayGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
+                            OutlinedButton(onClick = {
+                                try {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:${context.packageName}")
+                                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                    )
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "Unable to open Overlay Settings.", Toast.LENGTH_SHORT).show()
                                 }
                             }) {
                                 Text("Open Settings")

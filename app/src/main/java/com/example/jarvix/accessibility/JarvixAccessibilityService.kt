@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -11,6 +12,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
+import android.view.Display
 import android.view.Surface
 import android.view.ViewConfiguration
 import android.view.WindowManager
@@ -18,16 +20,22 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.example.jarvix.domain.model.ActionResult
+import com.example.jarvix.domain.model.CapturedScreen
 import com.example.jarvix.domain.model.DeviceInfo
 import com.example.jarvix.domain.model.ErrorCode
 import com.example.jarvix.domain.model.ExecutionState
+import com.example.jarvix.domain.model.ScreenCaptureOutcome
 import com.example.jarvix.domain.model.ScreenObservation
 import com.example.jarvix.domain.model.UiElement
 import com.example.jarvix.domain.model.UiTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
 
 /**
@@ -62,6 +70,9 @@ class JarvixAccessibilityService : AccessibilityService() {
         var instance: JarvixAccessibilityService? = null
             private set
 
+        private val _foregroundPackageFlow = MutableStateFlow<String?>(null)
+        val foregroundPackageFlow: StateFlow<String?> = _foregroundPackageFlow.asStateFlow()
+
         /**
          * Pure helper for unit tests: redacts password or PIN text before exposing UI observations.
          */
@@ -72,6 +83,88 @@ class JarvixAccessibilityService : AccessibilityService() {
                 (inputType and InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD) != 0 ||
                 (inputType and InputType.TYPE_NUMBER_VARIATION_PASSWORD) != 0
             return if (isPassword || isPasswordInputType) "[REDACTED]" else text
+        }
+
+        /**
+         * Pure helper for unit tests and runtime node resolution: scores how precisely a visible
+         * node matches [target] so list/grid items sharing the same [UiTarget.viewIdResourceName]
+         * resolve to the intended label/bounds instead of always selecting the first sibling.
+         * Returns 0 when the node does not match.
+         */
+        internal fun scoreNodeMatch(
+            nodeViewId: String?,
+            nodeText: String?,
+            nodeDesc: String?,
+            nodeClassName: String?,
+            nodeRole: String?,
+            nodeBoundsLeft: Int,
+            nodeBoundsTop: Int,
+            nodeBoundsRight: Int,
+            nodeBoundsBottom: Int,
+            target: UiTarget
+        ): Int {
+            val labels = target.allCandidateLabels()
+            val targetBounds = target.bounds
+            val hasTargetBounds = targetBounds != null &&
+                targetBounds.left < targetBounds.right &&
+                targetBounds.top < targetBounds.bottom
+            val hasAnyCriteria = target.viewIdResourceName != null || labels.isNotEmpty() ||
+                target.className != null || target.role != null || hasTargetBounds
+            if (!hasAnyCriteria) return 0
+
+            val matchesId = if (target.viewIdResourceName != null) {
+                val id = nodeViewId.orEmpty()
+                id.equals(target.viewIdResourceName, ignoreCase = true) ||
+                    id.endsWith(":id/${target.viewIdResourceName}", ignoreCase = true)
+            } else {
+                false
+            }
+
+            val matchesLabel = if (labels.isNotEmpty()) {
+                labels.any { label ->
+                    (nodeText != null && nodeText.contains(label, ignoreCase = true)) ||
+                        (nodeDesc != null && nodeDesc.contains(label, ignoreCase = true))
+                }
+            } else {
+                false
+            }
+
+            val matchesBounds = hasTargetBounds && targetBounds != null &&
+                nodeBoundsLeft == targetBounds.left &&
+                nodeBoundsTop == targetBounds.top &&
+                nodeBoundsRight == targetBounds.right &&
+                nodeBoundsBottom == targetBounds.bottom
+
+            if (target.className != null) {
+                val cls = nodeClassName ?: return 0
+                if (!cls.contains(target.className, ignoreCase = true)) return 0
+            }
+
+            if (target.role != null) {
+                val role = nodeRole ?: return 0
+                if (!role.equals(target.role, ignoreCase = true)) return 0
+            }
+
+            if (target.viewIdResourceName != null && matchesId) {
+                return when {
+                    matchesLabel && matchesBounds -> 100
+                    matchesLabel -> 80
+                    matchesBounds -> 70
+                    labels.isEmpty() && !hasTargetBounds -> 60
+                    else -> 20
+                }
+            }
+
+            if (labels.isNotEmpty()) {
+                if (!matchesLabel) return 0
+                return if (matchesBounds) 50 else 40
+            }
+
+            if (hasTargetBounds) {
+                return if (matchesBounds) 30 else 0
+            }
+
+            return if (target.className != null || target.role != null) 10 else 0
         }
     }
 
@@ -106,7 +199,10 @@ class JarvixAccessibilityService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString()
             val cls = event.className?.toString()
-            if (!pkg.isNullOrBlank()) currentPackageName = pkg
+            if (!pkg.isNullOrBlank()) {
+                currentPackageName = pkg
+                _foregroundPackageFlow.value = pkg
+            }
             if (!cls.isNullOrBlank()) currentActivityName = cls
         }
     }
@@ -237,7 +333,8 @@ class JarvixAccessibilityService : AccessibilityService() {
                     isChecked = node.isChecked,
                     isFocused = node.isFocused,
                     packageName = node.packageName?.toString() ?: currentPackageName,
-                    role = getRoleFromNode(node)
+                    role = getRoleFromNode(node),
+                    isPassword = node.isPassword
                 )
             )
         }
@@ -324,6 +421,16 @@ class JarvixAccessibilityService : AccessibilityService() {
             return dispatchTap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
         }
         return ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED)
+    }
+
+    suspend fun tapNormalized(xNorm: Int, yNorm: Int): ActionResult {
+        val (width, height, _) = getWindowDimensions()
+        if (width <= 0 || height <= 0) {
+            return ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED)
+        }
+        val clampedX = (xNorm.coerceIn(0, 1000) / 1000f) * width.toFloat()
+        val clampedY = (yNorm.coerceIn(0, 1000) / 1000f) * height.toFloat()
+        return dispatchTap(clampedX, clampedY)
     }
 
     suspend fun longPress(target: UiTarget): ActionResult {
@@ -513,6 +620,135 @@ class JarvixAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Captures the active display strictly in RAM (never written to storage) for closed-loop
+     * multimodal VLM inspection, scaling down to [maxWidth] and compressing to JPEG.
+     */
+    suspend fun captureScreenImage(
+        maxWidth: Int = 720,
+        jpegQuality: Int = 72
+    ): ScreenCaptureOutcome {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return ScreenCaptureOutcome.Blocked(
+                ErrorCode.CAPABILITY_UNAVAILABLE,
+                "In-memory accessibility screenshot requires Android 11+"
+            )
+        }
+        return suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            var hwBitmap: Bitmap? = null
+                            var swBitmap: Bitmap? = null
+                            var scaledBitmap: Bitmap? = null
+                            try {
+                                val buffer = screenshot.hardwareBuffer
+                                hwBitmap = try {
+                                    Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                } finally {
+                                    buffer.close()
+                                }
+                                swBitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                                if (swBitmap == null) {
+                                    if (cont.isActive) {
+                                        cont.resume(
+                                            ScreenCaptureOutcome.Blocked(
+                                                ErrorCode.OBSERVATION_UNAVAILABLE,
+                                                "Failed to decode screenshot buffer"
+                                            )
+                                        )
+                                    }
+                                    return
+                                }
+                                val targetBitmap = if (swBitmap.width > maxWidth && maxWidth > 0) {
+                                    val targetHeight = (swBitmap.height.toFloat() * maxWidth / swBitmap.width)
+                                        .toInt()
+                                        .coerceAtLeast(1)
+                                    scaledBitmap = Bitmap.createScaledBitmap(swBitmap, maxWidth, targetHeight, true)
+                                    scaledBitmap
+                                } else {
+                                    swBitmap
+                                }
+                                val out = ByteArrayOutputStream()
+                                targetBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(30, 95), out)
+                                val bytes = out.toByteArray()
+                                if (cont.isActive) {
+                                    cont.resume(
+                                        ScreenCaptureOutcome.Success(
+                                            CapturedScreen(
+                                                bytes = bytes,
+                                                width = targetBitmap.width,
+                                                height = targetBitmap.height,
+                                                mimeType = "image/jpeg"
+                                            )
+                                        )
+                                    )
+                                }
+                            } catch (e: SecurityException) {
+                                if (cont.isActive) {
+                                    cont.resume(
+                                        ScreenCaptureOutcome.Blocked(
+                                            ErrorCode.FLAG_SECURE_BLOCKED,
+                                            e.message ?: "Protected screen"
+                                        )
+                                    )
+                                }
+                            } catch (e: Exception) {
+                                if (cont.isActive) {
+                                    cont.resume(
+                                        ScreenCaptureOutcome.Blocked(
+                                            ErrorCode.OBSERVATION_UNAVAILABLE,
+                                            e.message ?: "Screenshot conversion failed"
+                                        )
+                                    )
+                                }
+                            } finally {
+                                if (scaledBitmap != null && scaledBitmap !== swBitmap) {
+                                    scaledBitmap.recycle()
+                                }
+                                swBitmap?.recycle()
+                                hwBitmap?.recycle()
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            val outcome = when (errorCode) {
+                                ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> ScreenCaptureOutcome.Blocked(
+                                    ErrorCode.FLAG_SECURE_BLOCKED,
+                                    "Screen is protected by FLAG_SECURE"
+                                )
+                                ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> ScreenCaptureOutcome.Blocked(
+                                    ErrorCode.PERMISSION_NOT_GRANTED,
+                                    "Accessibility screenshot access unavailable"
+                                )
+                                ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> ScreenCaptureOutcome.Blocked(
+                                    ErrorCode.CAPABILITY_UNAVAILABLE,
+                                    "Screenshot throttled by Android rate limit"
+                                )
+                                else -> ScreenCaptureOutcome.Blocked(
+                                    ErrorCode.OBSERVATION_UNAVAILABLE,
+                                    "Accessibility screenshot failed (code=$errorCode)"
+                                )
+                            }
+                            if (cont.isActive) cont.resume(outcome)
+                        }
+                    }
+                )
+            } catch (e: SecurityException) {
+                if (cont.isActive) {
+                    cont.resume(ScreenCaptureOutcome.Blocked(ErrorCode.FLAG_SECURE_BLOCKED, e.message ?: "Protected screen"))
+                }
+            } catch (e: Exception) {
+                if (cont.isActive) {
+                    cont.resume(ScreenCaptureOutcome.Blocked(ErrorCode.OBSERVATION_UNAVAILABLE, e.message ?: "Screenshot error"))
+                }
+            }
+        }
+    }
+
     suspend fun performSystemGlobal(action: String): ActionResult {
         val globalId = when (action.lowercase()) {
             "home", "go home" -> GLOBAL_ACTION_HOME
@@ -543,17 +779,26 @@ class JarvixAccessibilityService : AccessibilityService() {
 
     private fun findNode(target: UiTarget): AccessibilityNodeInfo? {
         val root = try { rootInActiveWindow } catch (_: IllegalStateException) { null } ?: return null
-        val matches = mutableListOf<AccessibilityNodeInfo>()
+        val scoredMatches = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
         try {
-            collectMatchingNodes(root, target, matches, depth = 0)
-            if (matches.isEmpty()) return null
+            collectMatchingNodes(root, target, scoredMatches, depth = 0)
+            if (scoredMatches.isEmpty()) return null
+            val maxScore = scoredMatches.maxOf { it.second }
+            val bestMatches = mutableListOf<AccessibilityNodeInfo>()
+            for ((node, score) in scoredMatches) {
+                if (score == maxScore) {
+                    bestMatches.add(node)
+                } else {
+                    safeRecycle(node)
+                }
+            }
             // Reject out-of-bounds index instead of silently tapping the wrong element
-            if (target.index < 0 || target.index >= matches.size) {
-                matches.forEach { safeRecycle(it) }
+            if (target.index < 0 || target.index >= bestMatches.size) {
+                bestMatches.forEach { safeRecycle(it) }
                 return null
             }
-            val selected = matches[target.index]
-            matches.forEachIndexed { idx, n ->
+            val selected = bestMatches[target.index]
+            bestMatches.forEachIndexed { idx, n ->
                 if (idx != target.index) safeRecycle(n)
             }
             return selected
@@ -565,13 +810,16 @@ class JarvixAccessibilityService : AccessibilityService() {
     private fun collectMatchingNodes(
         node: AccessibilityNodeInfo,
         target: UiTarget,
-        matches: MutableList<AccessibilityNodeInfo>,
+        matches: MutableList<Pair<AccessibilityNodeInfo, Int>>,
         depth: Int
     ) {
         if (depth > MAX_TRAVERSAL_DEPTH || matches.size >= 50) return
 
-        if (node.isVisibleToUser && node.isEnabled && isNodeMatch(node, target)) {
-            matches.add(obtainCopy(node))
+        if (node.isVisibleToUser && node.isEnabled) {
+            val score = computeNodeScore(node, target)
+            if (score > 0) {
+                matches.add(obtainCopy(node) to score)
+            }
         }
 
         for (i in 0 until node.childCount) {
@@ -584,44 +832,21 @@ class JarvixAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun isNodeMatch(node: AccessibilityNodeInfo, target: UiTarget): Boolean {
-        if (target.viewIdResourceName != null) {
-            val nodeResId = node.viewIdResourceName ?: ""
-            val matchesId = nodeResId.equals(target.viewIdResourceName, ignoreCase = true) ||
-                nodeResId.endsWith(":id/${target.viewIdResourceName}", ignoreCase = true)
-            if (matchesId) return true
-        }
-
-        val labels = target.allCandidateLabels()
-        if (labels.isNotEmpty()) {
-            val nodeText = node.text?.toString()
-            val nodeDesc = node.contentDescription?.toString()
-            val matchesLabel = labels.any { label ->
-                (nodeText != null && nodeText.contains(label, ignoreCase = true)) ||
-                    (nodeDesc != null && nodeDesc.contains(label, ignoreCase = true))
-            }
-            if (!matchesLabel) return false
-        }
-
-        if (target.className != null) {
-            val nodeClass = node.className?.toString() ?: return false
-            if (!nodeClass.contains(target.className, ignoreCase = true)) return false
-        }
-
-        if (target.role != null) {
-            val nodeRole = getRoleFromNode(node) ?: return false
-            if (!nodeRole.equals(target.role, ignoreCase = true)) return false
-        }
-
-        if (target.bounds != null && !target.bounds.isEmpty && labels.isEmpty() && target.viewIdResourceName == null) {
-            val nodeBounds = Rect()
-            node.getBoundsInScreen(nodeBounds)
-            if (nodeBounds != target.bounds) return false
-        }
-
-        val hasAnyCriteria = target.viewIdResourceName != null || labels.isNotEmpty() ||
-            target.className != null || target.role != null || (target.bounds != null && !target.bounds.isEmpty)
-        return hasAnyCriteria
+    private fun computeNodeScore(node: AccessibilityNodeInfo, target: UiTarget): Int {
+        val nodeBounds = Rect()
+        node.getBoundsInScreen(nodeBounds)
+        return scoreNodeMatch(
+            nodeViewId = node.viewIdResourceName,
+            nodeText = node.text?.toString(),
+            nodeDesc = node.contentDescription?.toString(),
+            nodeClassName = node.className?.toString(),
+            nodeRole = if (target.role != null) getRoleFromNode(node) else null,
+            nodeBoundsLeft = nodeBounds.left,
+            nodeBoundsTop = nodeBounds.top,
+            nodeBoundsRight = nodeBounds.right,
+            nodeBoundsBottom = nodeBounds.bottom,
+            target = target
+        )
     }
 
     private fun findAncestor(

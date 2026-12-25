@@ -279,4 +279,105 @@ class SystemToolsAdapter(private val context: Context) {
             null
         )
     }
+
+    /**
+     * Plays media directly using Android's [android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH]
+     * against an explicit app, the user's configured default music app, or YouTube / YouTube Music fallback.
+     * Returns (result, message, followUpPackageIfSearchOnly).
+     */
+    fun playMedia(
+        query: String,
+        preferredAppOrPackage: String?,
+        defaultMusicPackage: String?,
+        appResolver: AppResolver
+    ): Triple<ActionResult, String, String?> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) {
+            return Triple(
+                ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND),
+                "No song or media name provided.",
+                null
+            )
+        }
+
+        val explicitPkg = preferredAppOrPackage
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { appResolver.resolvePackageName(it) ?: it }
+
+        val configuredPkg = defaultMusicPackage
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && it != "auto" }
+
+        val candidates = listOfNotNull(
+            explicitPkg,
+            configuredPkg,
+            "com.google.android.youtube",
+            "com.google.android.apps.youtube.music",
+            "com.spotify.music"
+        ).distinct()
+
+        for (pkg in candidates) {
+            if (!isPackageInstalled(pkg)) continue
+            val playIntent = Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage(pkg)
+                putExtra(SearchManager.QUERY, cleanQuery)
+                putExtra(android.provider.MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (playIntent.resolveActivity(context.packageManager) != null) {
+                try {
+                    context.startActivity(playIntent)
+                    val label = getAppLabel(pkg)
+                    return Triple(
+                        ActionResult(ExecutionState.COMPLETED),
+                        "Playing '$cleanQuery' in $label.",
+                        null
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        // Generic system media-play fallback (lets Android pick any installed player)
+        val genericPlay = Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(SearchManager.QUERY, cleanQuery)
+            putExtra(android.provider.MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (genericPlay.resolveActivity(context.packageManager) != null) {
+            try {
+                context.startActivity(genericPlay)
+                return Triple(
+                    ActionResult(ExecutionState.COMPLETED),
+                    "Playing '$cleanQuery'.",
+                    null
+                )
+            } catch (_: Exception) {
+            }
+        }
+
+        // Final fallback: open YouTube search and signal AIOrchestrator to tap the first video result
+        val targetFallback = explicitPkg ?: configuredPkg ?: "youtube"
+        val (searchRes, searchMsg, followUpPkg) = launchAppWithSearch(targetFallback, cleanQuery, appResolver)
+        return Triple(searchRes, searchMsg, followUpPkg ?: "com.google.android.youtube")
+    }
+
+    private fun isPackageInstalled(packageName: String): Boolean {
+        return try {
+            context.packageManager.getPackageInfo(packageName, 0)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun getAppLabel(packageName: String): String {
+        return try {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            context.packageManager.getApplicationLabel(info).toString()
+        } catch (_: Exception) {
+            packageName.substringAfterLast('.')
+        }
+    }
 }

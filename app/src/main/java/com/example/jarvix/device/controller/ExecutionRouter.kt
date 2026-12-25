@@ -9,6 +9,7 @@ import com.example.jarvix.domain.model.ActionResult
 import com.example.jarvix.domain.model.DeviceInfo
 import com.example.jarvix.domain.model.ErrorCode
 import com.example.jarvix.domain.model.ExecutionState
+import com.example.jarvix.domain.model.ScreenCaptureOutcome
 import com.example.jarvix.domain.model.ScreenObservation
 import com.example.jarvix.domain.model.UIAction
 import com.example.jarvix.domain.model.UiTarget
@@ -113,6 +114,10 @@ class ExecutionRouter(
         return executeWithFallback { tap(target) }
     }
 
+    override suspend fun tapNormalized(xNorm: Int, yNorm: Int): ActionResult {
+        return executeWithFallback { tapNormalized(xNorm, yNorm) }
+    }
+
     override suspend fun longPress(target: UiTarget): ActionResult {
         return executeWithFallback { longPress(target) }
     }
@@ -145,6 +150,27 @@ class ExecutionRouter(
 
     override suspend fun takeScreenshot(): ActionResult {
         return executeWithFallback { takeScreenshot() }
+    }
+
+    override suspend fun captureScreenImage(): ScreenCaptureOutcome {
+        var lastBlocked: ScreenCaptureOutcome.Blocked? = null
+        for (adapter in getOrderedAdapters()) {
+            if (!isAdapterAvailable(adapter)) continue
+            try {
+                val outcome = adapter.captureScreenImage()
+                if (outcome is ScreenCaptureOutcome.Success) return outcome
+                if (outcome is ScreenCaptureOutcome.Blocked) {
+                    lastBlocked = outcome
+                    if (outcome.errorCode == ErrorCode.FLAG_SECURE_BLOCKED) return outcome
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+            }
+        }
+        return lastBlocked ?: ScreenCaptureOutcome.Blocked(
+            ErrorCode.CAPABILITY_UNAVAILABLE,
+            "No screen capture adapter available"
+        )
     }
 
     override suspend fun performSystemGlobal(action: String): ActionResult {
