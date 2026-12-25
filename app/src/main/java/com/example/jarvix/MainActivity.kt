@@ -8,7 +8,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -156,14 +158,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                val isImeVisible = WindowInsets.isImeVisible
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     bottomBar = {
-                        if (backStack.lastOrNull() != OnboardingRoute) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ) {
+                        if (backStack.lastOrNull() != OnboardingRoute && !isImeVisible) {
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            ) {
                             val currentRoute = backStack.lastOrNull()
                             NavigationBarItem(
                                 selected = currentRoute == DashboardRoute,

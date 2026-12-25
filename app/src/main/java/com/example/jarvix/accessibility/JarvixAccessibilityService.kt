@@ -399,6 +399,30 @@ class JarvixAccessibilityService : AccessibilityService() {
         }
     }
 
+    suspend fun openWebUrl(rawUrl: String): ActionResult = withContext(Dispatchers.Main) {
+        val url = rawUrl.trim()
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            return@withContext ActionResult(ExecutionState.FAILED, ErrorCode.TARGET_NOT_FOUND)
+        }
+        val uri = android.net.Uri.parse(url)
+        val chromeIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage("com.android.chrome")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(chromeIntent)
+            ActionResult(ExecutionState.COMPLETED)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                ActionResult(ExecutionState.COMPLETED)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed opening URL $url: ${e.message}")
+                ActionResult(ExecutionState.FAILED, ErrorCode.EXECUTION_FAILED)
+            }
+        }
+    }
+
     suspend fun tap(target: UiTarget): ActionResult {
         val node = withContext(Dispatchers.Default) { findNode(target) }
             ?: run {

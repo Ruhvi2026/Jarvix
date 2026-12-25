@@ -25,12 +25,15 @@ interface DeviceController {
         is UIAction.Scroll -> scroll(action.forward)
         is UIAction.PressBack -> pressBack()
         is UIAction.LaunchTarget -> launchTarget(action.packageName)
+        is UIAction.OpenWebUrl -> openWebUrl(action.url)
         is UIAction.TakeScreenshot -> takeScreenshot()
         is UIAction.SystemGlobal -> performSystemGlobal(action.action)
         else -> ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE)
     }
 
     suspend fun launchTarget(packageName: String): ActionResult
+    suspend fun openWebUrl(url: String): ActionResult =
+        ActionResult(status = ExecutionState.FAILED, errorCode = ErrorCode.CAPABILITY_UNAVAILABLE)
     suspend fun tap(target: UiTarget): ActionResult
     suspend fun tapNormalized(xNorm: Int, yNorm: Int): ActionResult =
         ActionResult(status = ExecutionState.FAILED, errorCode = ErrorCode.CAPABILITY_UNAVAILABLE)

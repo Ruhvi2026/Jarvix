@@ -110,6 +110,10 @@ class ExecutionRouter(
         return executeWithFallback { launchTarget(packageName) }
     }
 
+    override suspend fun openWebUrl(url: String): ActionResult {
+        return executeWithFallback { openWebUrl(url) }
+    }
+
     override suspend fun tap(target: UiTarget): ActionResult {
         return executeWithFallback { tap(target) }
     }

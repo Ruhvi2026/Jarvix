@@ -3,6 +3,7 @@ package com.example.jarvix.data.repository
 import androidx.room.withTransaction
 import com.example.jarvix.data.dao.EpisodicMemoryDao
 import com.example.jarvix.data.dao.PreferredContactDao
+import com.example.jarvix.data.dao.PriceHistoryDao
 import com.example.jarvix.data.dao.ProceduralMemoryDao
 import com.example.jarvix.data.dao.SemanticMemoryDao
 import com.example.jarvix.data.dao.WorkingMemoryDao
@@ -10,10 +11,13 @@ import com.example.jarvix.data.database.MemoryDatabase
 import com.example.jarvix.data.datastore.SystemMemoryDataStore
 import com.example.jarvix.data.entity.EpisodicMemoryEntity
 import com.example.jarvix.data.entity.PreferredContactEntity
+import com.example.jarvix.data.entity.PriceSnapshotEntity
+import com.example.jarvix.data.entity.PriceWatchEntity
 import com.example.jarvix.data.entity.ProceduralMemoryEntity
 import com.example.jarvix.data.entity.SemanticMemoryEntity
 import com.example.jarvix.data.entity.WorkingMemoryEntity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 class MemoryRepository(
     private val workingMemoryDao: WorkingMemoryDao,
@@ -22,7 +26,8 @@ class MemoryRepository(
     private val proceduralMemoryDao: ProceduralMemoryDao,
     val systemMemoryDataStore: SystemMemoryDataStore,
     private val database: MemoryDatabase? = null,
-    private val preferredContactDao: PreferredContactDao? = null
+    private val preferredContactDao: PreferredContactDao? = null,
+    private val priceHistoryDao: PriceHistoryDao? = null
 ) {
     companion object {
         private val CREDIT_CARD_REGEX = Regex("""\b(?:\d[ -]?){13,19}\b""")
@@ -130,6 +135,58 @@ class MemoryRepository(
         proceduralMemoryDao.deleteById(id)
     }
 
+    suspend fun getProceduralSkillByName(skillName: String): ProceduralMemoryEntity? =
+        proceduralMemoryDao.getBySkillName(skillName)
+
+    suspend fun upsertProceduralSkill(skillName: String, stepsJson: String) {
+        proceduralMemoryDao.deleteBySkillName(skillName)
+        proceduralMemoryDao.insert(
+            ProceduralMemoryEntity(
+                skillName = skillName,
+                steps = stepsJson,
+                lastUsed = System.currentTimeMillis()
+            )
+        )
+    }
+
+    val priceWatchesFlow: Flow<List<PriceWatchEntity>> =
+        priceHistoryDao?.observeAllWatches() ?: emptyFlow()
+
+    suspend fun recordPriceSnapshots(snapshots: List<PriceSnapshotEntity>) {
+        if (snapshots.isEmpty()) return
+        priceHistoryDao?.insertSnapshots(snapshots)
+    }
+
+    suspend fun getLatestPriceSnapshot(normalizedQuery: String, platform: String): PriceSnapshotEntity? =
+        priceHistoryDao?.getLatestSnapshot(normalizedQuery, platform)
+
+    suspend fun savePriceWatch(
+        goal: String,
+        normalizedQuery: String,
+        targetPriceInr: Double? = null,
+        intervalHours: Int = 24,
+        lastBestPriceInr: Double? = null
+    ): Long {
+        val dao = priceHistoryDao ?: return -1L
+        return dao.insertWatch(
+            PriceWatchEntity(
+                goal = goal,
+                normalizedQuery = normalizedQuery,
+                targetPriceInr = targetPriceInr,
+                intervalHours = intervalHours,
+                lastBestPriceInr = lastBestPriceInr
+            )
+        )
+    }
+
+    suspend fun setPriceWatchActive(id: Int, active: Boolean) {
+        priceHistoryDao?.setWatchActive(id, active)
+    }
+
+    suspend fun deletePriceWatch(id: Int) {
+        priceHistoryDao?.deleteWatchById(id)
+    }
+
     suspend fun recordCheckpoint(task: String, state: String, details: String = "") {
         val detailText = if (details.isNotBlank()) " - $details" else ""
         saveWorkingMemory("Checkpoint [$state] Task: '$task'$detailText")
@@ -190,6 +247,8 @@ class MemoryRepository(
             semanticMemoryDao.clear()
             proceduralMemoryDao.clear()
             preferredContactDao?.clear()
+            priceHistoryDao?.clearSnapshots()
+            priceHistoryDao?.clearWatches()
         }
         if (database != null) {
             database.withTransaction { clearBlock() }

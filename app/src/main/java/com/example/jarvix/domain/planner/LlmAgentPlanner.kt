@@ -17,6 +17,7 @@ import com.example.jarvix.domain.provider.LlmProvider
 sealed interface LlmRouteDecision {
     data class ExecutePlan(val plan: ExecutionPlan) : LlmRouteDecision
     data class StartUiAgent(val goal: String) : LlmRouteDecision
+    data class StartResearchCompareAgent(val goal: String) : LlmRouteDecision
     data object AnswerAsConversation : LlmRouteDecision
     data object FallbackToLocalPlanner : LlmRouteDecision
 }
@@ -64,6 +65,7 @@ object LlmAgentPlanner {
         - In-app web search + discuss (ONLY for static facts/general Q&A when NO app mentioned — do NOT use for live flights, hotels, trains, or real-time prices): {"tool":"web_search","query":"text"}
         - Read current screen text aloud/summarize: {"tool":"read_screen"}
         - Multi-step on-screen UI automation or visual guide across apps (e.g. flight/hotel/train booking & search forms like "search Kolkata to Delhi flights", filling forms, navigating menus, shopping up to cart, tapping/scrolling inside an app): {"tool":"ui_agent","goal":"clear goal description"}
+        - Complex multi-app/multi-site research & comparison (comparing flights by price & timing, comparing multiple products across Blinkit/BigBasket/Zepto/Amazon/Flipkart, etc.): {"tool":"research_compare_agent","goal":"full comparison goal"}
     """.trimIndent()
 
     suspend fun routeWithLlm(
@@ -93,9 +95,18 @@ object LlmAgentPlanner {
 
         val cleanedRaw = raw.replace(Regex("(?s)<think>.*?</think>"), "").trim()
 
-        val uiGoal = extractUiAgentGoal(cleanedRaw)
+        val compareGoal = extractSpecialToolGoal(cleanedRaw, "research_compare_agent")
+        if (compareGoal != null) {
+            return LlmRouteDecision.StartResearchCompareAgent(compareGoal.ifBlank { userTask })
+        }
+
+        val uiGoal = extractSpecialToolGoal(cleanedRaw, "ui_agent")
         if (uiGoal != null) {
             return LlmRouteDecision.StartUiAgent(uiGoal.ifBlank { userTask })
+        }
+
+        if (isFlightComparisonQuery(userTask) || isMultiAppCompareQuery(userTask)) {
+            return LlmRouteDecision.StartResearchCompareAgent(userTask)
         }
 
         if (isExplicitChatToolJson(cleanedRaw)) {
@@ -386,12 +397,12 @@ object LlmAgentPlanner {
         return fields["tool"]?.equals("chat", ignoreCase = true) == true
     }
 
-    private fun extractUiAgentGoal(rawResponse: String): String? {
+    private fun extractSpecialToolGoal(rawResponse: String, toolName: String): String? {
         val start = rawResponse.indexOf('{')
         val end = rawResponse.lastIndexOf('}')
         if (start < 0 || end <= start) return null
         val fields = parseFlatJsonObject(rawResponse.substring(start, end + 1)) ?: return null
-        if (!fields["tool"].equals("ui_agent", ignoreCase = true)) return null
+        if (!fields["tool"].equals(toolName, ignoreCase = true)) return null
         return fields["goal"]?.trim().orEmpty()
     }
 
@@ -411,8 +422,12 @@ object LlmAgentPlanner {
         - Launch app: {"action":"open_app","app":"chrome","reason":"short reason"}
         - Need visual screenshot (use when labels are missing or WebView/Canvas): {"action":"request_screenshot","reason":"short reason"}
         - Hand over CAPTCHA / login / 2FA to human: {"action":"handover_user","type":"captcha|login|2fa|manual","message":"short instruction for user"}
+        - Ask user when old items are already in the cart before modifying it: {"action":"old_cart_found","summary":"short note on existing cart items"}
+        - Report login wall when app asks to sign in: {"action":"login_wall","can_try_guest":true,"message":"short login prompt note"}
         - Ask human confirmation before sending/deleting/submitting: {"action":"ask_confirmation","message":"short question"}
+        - Record extracted product/flight/checkout data during comparison tasks: {"action":"record_finding","title":"item or basket or airline","variant":"500g or 06:15-08:40 Non-stop","subtotal":360,"fees":"Delivery ₹25 + Handling ₹9","price":394,"extra":"Auto-coupon kept / No manual offer","available":true,"done_subtask":true,"reason":"extracted from summary"}
         - Task complete (or stopped safely before payment): {"action":"done","summary":"concise summary"}
+        IMPORTANT: Ignore promotional card/bank offer/ad banners and delivery pincode text. Keep any auto-applied coupon as-is; NEVER tap manual Apply Coupon, Bank Offer, or Card Offer buttons.
     """.trimIndent()
 
     suspend fun planNextUiStep(
@@ -423,8 +438,14 @@ object LlmAgentPlanner {
         llmProvider: LlmProvider,
         modelName: String? = null,
         screenshot: LlmImage? = null,
-        appResolver: AppResolver? = null
+        appResolver: AppResolver? = null,
+        extraInstructions: String? = null
     ): UiStepDecision {
+        val sysPrompt = if (!extraInstructions.isNullOrBlank()) {
+            "$UI_STEP_SYSTEM_PROMPT\n\nSUB-TASK RULES:\n$extraInstructions"
+        } else {
+            UI_STEP_SYSTEM_PROMPT
+        }
         val userPrompt = buildString {
             appendLine("Goal: $goal")
             if (stepHistory.isNotEmpty()) {
@@ -440,7 +461,7 @@ object LlmAgentPlanner {
                 options = LlmOptions(
                     temperature = 0.0f,
                     maxTokens = 260,
-                    systemInstruction = UI_STEP_SYSTEM_PROMPT,
+                    systemInstruction = sysPrompt,
                     modelName = modelName,
                     images = listOfNotNull(screenshot),
                     timeoutMillis = if (screenshot != null) 25000 else 18000
@@ -577,6 +598,51 @@ object LlmAgentPlanner {
                     requiresConfirmation = true
                 )
             }
+            "old_cart_found" -> {
+                val summary = fields["summary"]?.trim().orEmpty()
+                    .ifBlank { "Existing items were found in the cart." }
+                UiStepDecision.ExecuteAction(
+                    action = UIAction.OldCartFound(summary),
+                    targetElement = null,
+                    reason = summary
+                )
+            }
+            "login_wall" -> {
+                val canGuest = fields["can_try_guest"]?.lowercase()?.toBooleanStrictOrNull() ?: true
+                val msg = fields["message"]?.trim().orEmpty()
+                    .ifBlank { "This app is asking to log in." }
+                UiStepDecision.ExecuteAction(
+                    action = UIAction.LoginWall(canTryGuest = canGuest, message = msg),
+                    targetElement = null,
+                    reason = msg
+                )
+            }
+            "record_finding" -> {
+                val title = fields["title"]?.trim().orEmpty().ifBlank { "Item" }
+                val variant = fields["variant"]?.trim()?.takeIf { it.isNotBlank() }
+                val priceRaw = fields["price"]?.replace(",", "")?.replace("₹", "")?.trim()
+                val price = priceRaw?.toDoubleOrNull()
+                val subtotalRaw = fields["subtotal"]?.replace(",", "")?.replace("₹", "")?.trim()
+                val subtotal = subtotalRaw?.toDoubleOrNull()
+                val fees = fields["fees"]?.trim()?.takeIf { it.isNotBlank() }
+                val extra = fields["extra"]?.trim()?.takeIf { it.isNotBlank() }
+                val available = fields["available"]?.lowercase()?.toBooleanStrictOrNull() ?: true
+                val doneSubtask = fields["done_subtask"]?.lowercase()?.toBooleanStrictOrNull() ?: true
+                UiStepDecision.ExecuteAction(
+                    action = UIAction.RecordFinding(
+                        title = title,
+                        variantOrTiming = variant,
+                        priceInr = price,
+                        itemsSubtotalInr = subtotal,
+                        feesBreakdown = fees,
+                        extraNote = extra,
+                        available = available,
+                        doneSubtask = doneSubtask
+                    ),
+                    targetElement = null,
+                    reason = reason.ifBlank { "Recorded finding: $title" }
+                )
+            }
             "done" -> {
                 val summary = fields["summary"]?.trim().orEmpty().ifBlank { "Task completed." }
                 UiStepDecision.Done(summary)
@@ -663,5 +729,36 @@ object LlmAgentPlanner {
             }
         }
         return null
+    }
+
+    fun isFlightComparisonQuery(input: String): Boolean {
+        val lower = input.lowercase(java.util.Locale.ROOT)
+        val flightKeywords = listOf(
+            "flight", "flights", "ফ্লাইট", "টিকিট", "ticket", "airline", "airfare",
+            "makemytrip", "goibibo", "ixigo", "skyscanner", "air india", "indigo",
+            "মেকমাইট্রিপ", "ইক্সিগো", "স্কাইস্ক্যানার", "গোআইবিবো", "ইন্ডিগো", "এয়ার ইন্ডিয়া", "এয়ার ইন্ডিয়া"
+        )
+        val actionMarkers = listOf(
+            "check", "compare", "search", "find", "price", "cost", "book", "fare", "ticket",
+            "চেক", "কম্পেয়ার", "সার্চ", "দাম", "খোঁজো", "কস্ট", "কত"
+        )
+        val hasFlightKw = flightKeywords.any { lower.contains(it) }
+        val hasAction = actionMarkers.any { lower.contains(it) } || lower.contains(" to ") || lower.contains(" থেকে ")
+        return hasFlightKw && hasAction
+    }
+
+    fun isMultiAppCompareQuery(input: String): Boolean {
+        val lower = input.lowercase(java.util.Locale.ROOT)
+        val compareKw = listOf(
+            "compare", "comparison", "cheapest", "lowest price",
+            "কম্পেয়ার", "তুলনা", "কোনটায় সস্তা", "কোনটাই সস্তা", "কম দাম"
+        )
+        val appKw = listOf(
+            "blinkit", "zepto", "bigbasket", "big basket", "instamart", "swiggy", "zomato", "amazon", "flipkart",
+            "ব্লিঙ্কিট", "ব্লিংকিট", "ব্লিনকিট", "লিংক গিটার", "লিংকিট", "লিঙ্কইট", "লিংকইট", "বিগবাস্কেট", "বিগ বাস্কেট", "জেপ্টো"
+        )
+        val hasCompare = compareKw.any { lower.contains(it) }
+        val appCount = appKw.count { lower.contains(it) }
+        return hasCompare || appCount >= 2 || (appCount >= 1 && (lower.contains("price") || lower.contains("দাম") || lower.contains("cost")))
     }
 }

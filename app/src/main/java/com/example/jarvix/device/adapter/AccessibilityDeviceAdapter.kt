@@ -28,6 +28,10 @@ class AccessibilityDeviceAdapter : DeviceController {
         return getService()?.launchTarget(packageName) ?: ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE)
     }
 
+    override suspend fun openWebUrl(url: String): ActionResult {
+        return getService()?.openWebUrl(url) ?: ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE)
+    }
+
     override suspend fun tap(target: UiTarget): ActionResult {
         return getService()?.tap(target) ?: ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE)
     }

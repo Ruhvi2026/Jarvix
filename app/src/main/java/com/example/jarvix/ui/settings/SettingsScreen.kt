@@ -51,11 +51,14 @@ import com.example.jarvix.data.repository.MemoryRepository
 import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
 import com.example.jarvix.device.adapter.MobileRunBridgeAdapter
 import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
+import com.example.jarvix.device.location.LocationDetectResult
+import com.example.jarvix.device.location.LocationPincodeHelper
 import com.example.jarvix.device.stt.SttManager
 import com.example.jarvix.device.stt.WhisperSttProvider
 import com.example.jarvix.device.wake.WakeWordEngineMode
 import com.example.jarvix.di.createDefaultProviderManager
 import com.example.jarvix.domain.agent.AgentOperationMode
+import com.example.jarvix.domain.research.SavedAddressEntry
 import com.example.jarvix.domain.autonomy.AutonomyMode
 import com.example.jarvix.domain.autonomy.AutonomyPolicy
 import com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy
@@ -147,7 +150,39 @@ fun SettingsScreen(
     val agentOperationModeKey by dataStore?.agentOperationModeFlow?.collectAsState(initial = AgentOperationMode.DRIVE.key) ?: remember { mutableStateOf(AgentOperationMode.DRIVE.key) }
     val customBlockedPackages by dataStore?.customBlockedPackagesFlow?.collectAsState(initial = emptySet()) ?: remember { mutableStateOf(emptySet()) }
     val strictConfirmation by dataStore?.strictActionConfirmationFlow?.collectAsState(initial = true) ?: remember { mutableStateOf(true) }
+    val savedDefaultPincode by dataStore?.savedDefaultPincodeFlow?.collectAsState(initial = "") ?: remember { mutableStateOf("") }
+    val savedDefaultAddressLabel by dataStore?.savedDefaultAddressLabelFlow?.collectAsState(initial = "") ?: remember { mutableStateOf("") }
+    val savedAddresses by dataStore?.savedAddressesFlow?.collectAsState(initial = emptyList()) ?: remember { mutableStateOf(emptyList()) }
+    val priceWatches by memoryRepository?.priceWatchesFlow?.collectAsState(initial = emptyList()) ?: remember { mutableStateOf(emptyList()) }
+    var showAddressDialog by remember { mutableStateOf(false) }
+    var addrLabelInput by remember { mutableStateOf("Home") }
+    var addrCityInput by remember { mutableStateOf("") }
+    var addrPinInput by remember { mutableStateOf("") }
+    var addrLineInput by remember { mutableStateOf("") }
+    var gpsStatusMsg by remember { mutableStateOf<String?>(null) }
     var newBlockedPackageInput by remember { mutableStateOf("") }
+
+    val settingsLocationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { map ->
+        val granted = map.values.any { it }
+        if (granted) {
+            coroutineScope.launch {
+                when (val res = LocationPincodeHelper.detectCurrentLocation(context)) {
+                    is LocationDetectResult.Success -> {
+                        addrCityInput = res.location.city
+                        addrPinInput = res.location.pincode
+                        addrLineInput = res.location.addressLine
+                        gpsStatusMsg = "Detected: ${res.location.addressLine} (${res.location.pincode})"
+                    }
+                    is LocationDetectResult.Unavailable -> gpsStatusMsg = res.reason
+                    LocationDetectResult.PermissionMissing -> gpsStatusMsg = "Location permission required"
+                }
+            }
+        } else {
+            gpsStatusMsg = "Location permission denied"
+        }
+    }
 
     var hasContactsPermission by remember {
         mutableStateOf(
@@ -1781,6 +1816,92 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Saved Addresses (Home / Office)", style = MaterialTheme.typography.labelLarge)
+                            TextButton(onClick = {
+                                addrLabelInput = if (savedAddresses.any { it.label.equals("Home", ignoreCase = true) }) "Office" else "Home"
+                                addrCityInput = ""
+                                addrPinInput = ""
+                                addrLineInput = ""
+                                gpsStatusMsg = null
+                                showAddressDialog = true
+                            }) {
+                                Text("+ Add")
+                            }
+                        }
+                        if (savedAddresses.isEmpty()) {
+                            val fallbackText = listOf(savedDefaultAddressLabel, savedDefaultPincode).filter { it.isNotBlank() }.joinToString(", ")
+                            Text(
+                                text = fallbackText.ifBlank { "No saved address yet (tap + Add or let JarviX ask)" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            savedAddresses.forEach { entry ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = if (entry.isDefault) "${entry.label} (Default)" else entry.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (entry.isDefault) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                        Text(
+                                            text = entry.displayText().ifBlank { "No details" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (!entry.isDefault) {
+                                            TextButton(onClick = {
+                                                coroutineScope.launch { dataStore?.setDefaultSavedAddress(entry.id) }
+                                            }) { Text("Default", style = MaterialTheme.typography.labelSmall) }
+                                        }
+                                        TextButton(onClick = {
+                                            coroutineScope.launch { dataStore?.deleteSavedAddress(entry.id) }
+                                        }) { Text("Remove", style = MaterialTheme.typography.labelSmall) }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (priceWatches.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text("Active Price Watches", style = MaterialTheme.typography.labelLarge)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            priceWatches.forEach { watch ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(watch.goal.take(45), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                        val lastStr = watch.lastBestPriceInr?.let { "Last best: ₹${it.toInt()}" } ?: "No snapshot yet"
+                                        Text(lastStr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(
+                                        checked = watch.isActive,
+                                        onCheckedChange = { active ->
+                                            coroutineScope.launch { memoryRepository?.setPriceWatchActive(watch.id, active) }
+                                        }
+                                    )
+                                    TextButton(onClick = {
+                                        coroutineScope.launch { memoryRepository?.deletePriceWatch(watch.id) }
+                                    }) { Text("×") }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2076,6 +2197,96 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showAddressDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddressDialog = false },
+            title = { Text("Save Address") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = addrLabelInput,
+                        onValueChange = { addrLabelInput = it },
+                        label = { Text("Label (Home / Office)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = addrPinInput,
+                        onValueChange = { addrPinInput = it },
+                        label = { Text("Pincode") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = addrCityInput,
+                        onValueChange = { addrCityInput = it },
+                        label = { Text("City") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = addrLineInput,
+                        onValueChange = { addrLineInput = it },
+                        label = { Text("Area / Landmark") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (LocationPincodeHelper.hasLocationPermission(context)) {
+                                coroutineScope.launch {
+                                    when (val res = LocationPincodeHelper.detectCurrentLocation(context)) {
+                                        is LocationDetectResult.Success -> {
+                                            addrCityInput = res.location.city
+                                            addrPinInput = res.location.pincode
+                                            addrLineInput = res.location.addressLine
+                                            gpsStatusMsg = "Detected: ${res.location.addressLine} (${res.location.pincode})"
+                                        }
+                                        is LocationDetectResult.Unavailable -> gpsStatusMsg = res.reason
+                                        LocationDetectResult.PermissionMissing -> gpsStatusMsg = "Location permission required"
+                                    }
+                                }
+                            } else {
+                                settingsLocationLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Detect Current GPS Pincode")
+                    }
+                    gpsStatusMsg?.let {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val lbl = addrLabelInput.trim().ifBlank { "Home" }
+                        coroutineScope.launch {
+                            dataStore?.upsertSavedAddress(
+                                SavedAddressEntry(
+                                    id = lbl.lowercase().replace(" ", "_"),
+                                    label = lbl,
+                                    city = addrCityInput.trim(),
+                                    pincode = addrPinInput.trim(),
+                                    addressLine = addrLineInput.trim(),
+                                    isDefault = savedAddresses.isEmpty()
+                                )
+                            )
+                        }
+                        showAddressDialog = false
+                    },
+                    enabled = addrPinInput.isNotBlank() || addrCityInput.isNotBlank() || addrLineInput.isNotBlank()
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddressDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showClearMemoryDialog) {

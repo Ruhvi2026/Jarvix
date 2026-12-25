@@ -97,6 +97,7 @@ dependencies {
     }
     implementation(libs.mediapipe.tasks.genai)
     implementation(libs.onnxruntime.android)
+    implementation(libs.androidx.work.runtime.ktx)
 
     testImplementation(libs.androidx.core)
     testImplementation(libs.androidx.junit)

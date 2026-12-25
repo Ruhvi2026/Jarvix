@@ -82,6 +82,8 @@ import com.example.jarvix.data.repository.MemoryRepository
 import com.example.jarvix.di.createDefaultProviderManager
 import com.example.jarvix.device.audio.AssistantEarconPlayer
 import com.example.jarvix.device.audio.CallStateMonitor
+import com.example.jarvix.device.location.LocationDetectResult
+import com.example.jarvix.device.location.LocationPincodeHelper
 import com.example.jarvix.device.stt.SttManager
 import com.example.jarvix.device.tts.TtsManager
 import com.example.jarvix.domain.agent.AgentOperationMode
@@ -371,6 +373,28 @@ fun ChatScreen(
         }
     }
 
+    val locationPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { map ->
+        if (map.values.any { it }) {
+            coroutineScope.launch {
+                when (val res = LocationPincodeHelper.detectCurrentLocation(context)) {
+                    is LocationDetectResult.Success -> orchestrator.applyDetectedGpsLocation(
+                        res.location.city, res.location.pincode, res.location.addressLine
+                    )
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    val localeOptions = remember { listOf("en-IN", "en-US", "bn-IN", "bn-BD", "hi-IN") }
+    val chatListState = rememberLazyListState()
+    LaunchedEffect(state.chatMessages.size, state.streamingResponse.length, showExecutionLogs) {
+        val total = chatListState.layoutInfo.totalItemsCount
+        if (total > 0) chatListState.animateScrollToItem(total - 1)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -379,296 +403,394 @@ fun ChatScreen(
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Offline Mode / Hybrid AI Status Banner & Force Offline Toggle Chip
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 10.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = if (isForceOffline) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = if (isForceOffline) Icons.Rounded.CloudOff else Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = if (isForceOffline) "Offline Mode Active" else "Hybrid AI Mode: Online",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = if (isForceOffline) "Routing: Local LLM & Native/Local STT" else "Cloud Gateway + Local Fallback",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                }
-
-                FilterChip(
-                    selected = isForceOffline,
-                    onClick = {
-                        val nextState = !isForceOffline
-                        providerManager.setForceOffline(nextState)
-                        effectiveSttManager.setForceOffline(nextState)
-                        isForceOffline = nextState
-                    },
-                    label = { Text(if (isForceOffline) "Offline" else "Force Offline") },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudOff,
-                            contentDescription = "Toggle Force Offline Mode",
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                )
-            }
-        }
-
-        // Voice Language Selector
-        val localeOptions = listOf("en-IN", "en-US", "bn-IN", "bn-BD", "hi-IN")
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Voice:",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            localeOptions.forEach { loc ->
-                FilterChip(
-                    selected = selectedLocale == loc,
-                    onClick = { selectedLocale = loc },
-                    label = { Text(loc, style = MaterialTheme.typography.labelSmall) }
-                )
-            }
-            if (isSpeaking && ttsManager != null) {
-                AssistChip(
-                    onClick = {
-                        ttsManager.stop()
-                        isSpeaking = false
-                    },
-                    label = { Text("Mute", style = MaterialTheme.typography.labelSmall) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
-                            contentDescription = "Stop speaking",
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                )
-            }
-        }
-
-        // Header Row: Session label + Logs toggle + Clear Chat
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "Session: $chatId",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.secondary
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { showExecutionLogs = !showExecutionLogs }) {
-                    Text(if (showExecutionLogs) "Hide Logs" else "Logs (${state.logMessages.size})", style = MaterialTheme.typography.labelSmall)
-                    Icon(
-                        imageVector = if (showExecutionLogs) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = "Toggle Execution Logs",
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                IconButton(onClick = { orchestrator.clearChatHistory() }) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteSweep,
-                        contentDescription = "Clear Chat History",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-        }
-
-        // Status Card
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 12.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text("Orchestrator State: ${state.currentState.name}", style = MaterialTheme.typography.bodyLarge)
-                Text("Active Adapter: ${state.activeAdapterName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                if (BuildConfig.IS_POWER_EDITION) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Agent Mode:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        AgentOperationMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = state.operationMode == mode,
-                                onClick = {
-                                    orchestrator.setOperationMode(mode)
-                                    coroutineScope.launch { dataStore?.setAgentOperationMode(mode.key) }
-                                },
-                                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
-                    }
-                }
-                if (state.currentTask.isNotEmpty()) {
-                    Text("Current Task: ${state.currentTask}", style = MaterialTheme.typography.bodyMedium)
-                }
-                voiceStatus?.let { status ->
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("Voice Status: $status", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-                }
-                if (isSpeaking && ttsManager != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            ttsManager.stop()
-                            isSpeaking = false
-                            WakeWordService.resumeAfterActiveSession(context)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
-                            contentDescription = "Stop speaking",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Stop Speaking")
-                    }
-                }
-            }
-        }
-
-        // Approval / Handover / Guardrail Pause Banner
-        if (state.currentState in setOf(
-                ExecutionState.WAITING_APPROVAL,
-                ExecutionState.HARD_PAUSED,
-                ExecutionState.HANDOVER_USER
-            )
-        ) {
-            val bannerTitle = when (state.currentState) {
-                ExecutionState.HARD_PAUSED -> when (state.pauseReason) {
-                    AgentPauseReason.BANKING_BLOCKED -> "Protected Screen — Paused"
-                    AgentPauseReason.PAYMENT_CONFIRM -> "Payment Blocked"
-                    AgentPauseReason.NETWORK_LOST -> "Network Disconnected"
-                    AgentPauseReason.FLAG_SECURE_BLOCKED -> "Protected Window (FLAG_SECURE)"
-                    else -> "Agent Paused"
-                }
-                ExecutionState.HANDOVER_USER -> "Manual Action Required"
-                else -> "Approval Required"
-            }
-            val primaryText = when (state.currentState) {
-                ExecutionState.HANDOVER_USER -> "Continue"
-                ExecutionState.HARD_PAUSED -> if (state.pauseReason == AgentPauseReason.NETWORK_LOST) "Retry" else "Resume"
-                else -> if (state.operationMode == AgentOperationMode.GUIDE) "Done, Next" else "Approve"
-            }
-            val secondaryText = if (state.currentState == ExecutionState.WAITING_APPROVAL) "Reject" else "Stop"
-
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp)
-                    .semantics { liveRegion = LiveRegionMode.Assertive },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Warning,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = bannerTitle,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = state.pendingApprovalDescription ?: "Confirm this device action?",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { orchestrator.approvePendingTask() }) {
-                            Text(primaryText)
-                        }
-                        OutlinedButton(onClick = { orchestrator.rejectPendingTask() }) {
-                            Text(secondaryText)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Step Progress Pill for multi-step workflows
-        if (state.totalSteps > 1) {
-            val stepProgress by animateFloatAsState(
-                targetValue = (state.currentStepIndex.toFloat() / state.totalSteps.coerceAtLeast(1)).coerceIn(0f, 1f),
-                label = "stepProgress"
-            )
-            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                Text(
-                    text = "Workflow Step ${state.currentStepIndex}/${state.totalSteps}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                LinearProgressIndicator(
-                    progress = { stepProgress },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        // Persistent Chat Conversation Bubbles (USER right, JarviX left) + Optional Execution Logs
-        val chatListState = rememberLazyListState()
-        LaunchedEffect(state.chatMessages.size, state.streamingResponse.length, showExecutionLogs) {
-            val total = state.chatMessages.size +
-                (if (state.streamingResponse.isNotEmpty()) 1 else 0) +
-                (if (showExecutionLogs) 1 else 0)
-            if (total > 0) chatListState.animateScrollToItem(total - 1)
-        }
         SelectionContainer(modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 state = chatListState,
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Offline Mode / Hybrid AI Status Banner & Force Offline Toggle Chip
+                item(key = "top_ai_status_banner") {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isForceOffline) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = if (isForceOffline) Icons.Rounded.CloudOff else Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = if (isForceOffline) "Offline Mode Active" else "Hybrid AI Mode: Online",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = if (isForceOffline) "Routing: Local LLM & Native/Local STT" else "Cloud Gateway + Local Fallback",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+
+                            FilterChip(
+                                selected = isForceOffline,
+                                onClick = {
+                                    val nextState = !isForceOffline
+                                    providerManager.setForceOffline(nextState)
+                                    effectiveSttManager.setForceOffline(nextState)
+                                    isForceOffline = nextState
+                                },
+                                label = { Text(if (isForceOffline) "Offline" else "Force Offline") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudOff,
+                                        contentDescription = "Toggle Force Offline Mode",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Voice Language Selector
+                item(key = "voice_language_selector") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Voice:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        localeOptions.forEach { loc ->
+                            FilterChip(
+                                selected = selectedLocale == loc,
+                                onClick = { selectedLocale = loc },
+                                label = { Text(loc, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                        if (isSpeaking && ttsManager != null) {
+                            AssistChip(
+                                onClick = {
+                                    ttsManager.stop()
+                                    isSpeaking = false
+                                },
+                                label = { Text("Mute", style = MaterialTheme.typography.labelSmall) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
+                                        contentDescription = "Stop speaking",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Header Row: Session label + Logs toggle + Clear Chat
+                item(key = "session_header_row") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Session: $chatId",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { showExecutionLogs = !showExecutionLogs }) {
+                                Text(if (showExecutionLogs) "Hide Logs" else "Logs (${state.logMessages.size})", style = MaterialTheme.typography.labelSmall)
+                                Icon(
+                                    imageVector = if (showExecutionLogs) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = "Toggle Execution Logs",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            IconButton(onClick = { orchestrator.clearChatHistory() }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteSweep,
+                                    contentDescription = "Clear Chat History",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Orchestrator Status Card
+                item(key = "orchestrator_status_card") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text("Orchestrator State: ${state.currentState.name}", style = MaterialTheme.typography.bodyLarge)
+                            Text("Active Adapter: ${state.activeAdapterName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                            if (BuildConfig.IS_POWER_EDITION) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Agent Mode:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    AgentOperationMode.entries.forEach { mode ->
+                                        FilterChip(
+                                            selected = state.operationMode == mode,
+                                            onClick = {
+                                                orchestrator.setOperationMode(mode)
+                                                coroutineScope.launch { dataStore?.setAgentOperationMode(mode.key) }
+                                            },
+                                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                            }
+                            if (state.currentTask.isNotEmpty()) {
+                                Text("Current Task: ${state.currentTask}", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            voiceStatus?.let { status ->
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("Voice Status: $status", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                            }
+                            if (isSpeaking && ttsManager != null) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Button(
+                                    onClick = {
+                                        ttsManager.stop()
+                                        isSpeaking = false
+                                        WakeWordService.resumeAfterActiveSession(context)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
+                                        contentDescription = "Stop speaking",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Stop Speaking")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Approval / Handover / Guardrail Pause Banner
+                if (state.currentState in setOf(
+                        ExecutionState.WAITING_APPROVAL,
+                        ExecutionState.HARD_PAUSED,
+                        ExecutionState.HANDOVER_USER
+                    )
+                ) {
+                    item(key = "approval_banner_card") {
+                        val isExistingCart = state.pauseReason == AgentPauseReason.EXISTING_CART_DECISION
+                        val isLoginChoice = state.pauseReason == AgentPauseReason.LOGIN_CHOICE
+                        val isLoginRequired = state.pauseReason == AgentPauseReason.LOGIN_REQUIRED_BLOCKED
+
+                        val bannerTitle = when (state.currentState) {
+                            ExecutionState.HARD_PAUSED -> when (state.pauseReason) {
+                                AgentPauseReason.BANKING_BLOCKED -> "Protected Screen — Paused"
+                                AgentPauseReason.PAYMENT_CONFIRM -> "Payment Blocked"
+                                AgentPauseReason.NETWORK_LOST -> "Network Disconnected"
+                                AgentPauseReason.FLAG_SECURE_BLOCKED -> "Protected Window (FLAG_SECURE)"
+                                AgentPauseReason.LOGIN_REQUIRED_BLOCKED -> "Login Required"
+                                else -> "Agent Paused"
+                            }
+                            ExecutionState.HANDOVER_USER -> when (state.pauseReason) {
+                                AgentPauseReason.EXISTING_CART_DECISION -> "Existing Cart Found"
+                                AgentPauseReason.LOGIN_CHOICE -> "Login Optional / Required"
+                                else -> "Manual Action Required"
+                            }
+                            else -> "Approval Required"
+                        }
+                        val primaryText = when {
+                            isExistingCart -> "Clear Old Cart"
+                            isLoginChoice || isLoginRequired -> "I Logged In"
+                            state.currentState == ExecutionState.HANDOVER_USER -> "Continue"
+                            state.currentState == ExecutionState.HARD_PAUSED -> if (state.pauseReason == AgentPauseReason.NETWORK_LOST) "Retry" else "Resume"
+                            else -> if (state.operationMode == AgentOperationMode.GUIDE) "Done, Next" else "Approve"
+                        }
+                        val secondaryText = when {
+                            isExistingCart -> "Keep Existing"
+                            isLoginChoice -> "Without Login"
+                            state.currentState == ExecutionState.WAITING_APPROVAL -> "Reject"
+                            else -> "Stop"
+                        }
+
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .semantics { liveRegion = LiveRegionMode.Assertive },
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = bannerTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = state.pendingApprovalDescription ?: "Confirm this device action?",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { orchestrator.approvePendingTask() }) {
+                                        Text(primaryText)
+                                    }
+                                    if (isExistingCart || isLoginChoice) {
+                                        OutlinedButton(onClick = { orchestrator.selectSecondaryPauseOption() }) {
+                                            Text(secondaryText)
+                                        }
+                                    } else {
+                                        if (state.comparisonProgressText != null || isLoginRequired) {
+                                            OutlinedButton(onClick = { orchestrator.skipCurrentComparisonCell() }) {
+                                                Text("Skip App")
+                                            }
+                                        }
+                                        OutlinedButton(onClick = { orchestrator.rejectPendingTask() }) {
+                                            Text(secondaryText)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Live Comparison Sub-Agent Progress Pill
+                state.comparisonProgressText?.let { progressLabel ->
+                    item(key = "comparison_progress_pill") {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Comparing: $progressLabel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { orchestrator.skipCurrentComparisonCell() }) {
+                                    Text("Skip", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick Clarification Chips Bar (Saved Home/Office + Detect GPS + Search Now)
+                if (state.awaitingComparisonClarification) {
+                    item(key = "clarification_chips_bar") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            state.savedAddresses.forEach { addr ->
+                                AssistChip(
+                                    onClick = { orchestrator.selectClarificationAddress(addr) },
+                                    label = { Text("Use ${addr.label} (${addr.pincode.ifBlank { addr.city }})") }
+                                )
+                            }
+                            AssistChip(
+                                onClick = {
+                                    if (LocationPincodeHelper.hasLocationPermission(context)) {
+                                        coroutineScope.launch {
+                                            when (val res = LocationPincodeHelper.detectCurrentLocation(context)) {
+                                                is LocationDetectResult.Success -> orchestrator.applyDetectedGpsLocation(
+                                                    res.location.city, res.location.pincode, res.location.addressLine
+                                                )
+                                                else -> Unit
+                                            }
+                                        }
+                                    } else {
+                                        locationPermLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+                                    }
+                                },
+                                label = { Text("Detect GPS") }
+                            )
+                            AssistChip(
+                                onClick = { orchestrator.skipClarificationAndRun() },
+                                label = { Text("Search Now") }
+                            )
+                        }
+                    }
+                }
+
+                // Step Progress Pill for multi-step workflows
+                if (state.totalSteps > 1) {
+                    item(key = "step_progress_pill") {
+                        val stepProgress by animateFloatAsState(
+                            targetValue = (state.currentStepIndex.toFloat() / state.totalSteps.coerceAtLeast(1)).coerceIn(0f, 1f),
+                            label = "stepProgress"
+                        )
+                        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                            Text(
+                                text = "Workflow Step ${state.currentStepIndex}/${state.totalSteps}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { stepProgress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
                 if (state.chatMessages.isEmpty() && state.streamingResponse.isEmpty() && !showExecutionLogs) {
                     item(key = "empty_chat") {
                         Box(
@@ -697,6 +819,26 @@ fun ChatScreen(
                                 role = ChatRole.ASSISTANT,
                                 text = state.streamingResponse
                             )
+                        )
+                    }
+                }
+                state.latestComparisonReport?.let { report ->
+                    item(key = "comparison_report_card") {
+                        ComparisonReportCard(
+                            report = report,
+                            onWatchPrice = {
+                                val minPrice = report.itemComparisonRows
+                                    .mapNotNull { it.priceInr }
+                                    .minOrNull()
+                                orchestrator.watchComparisonPrice(
+                                    context = context,
+                                    goal = report.goal,
+                                    lastBestPriceInr = minPrice
+                                )
+                            },
+                            onAddWinnerToCart = { platform, items ->
+                                orchestrator.addComparisonWinnerToCart(platform, items)
+                            }
                         )
                     }
                 }

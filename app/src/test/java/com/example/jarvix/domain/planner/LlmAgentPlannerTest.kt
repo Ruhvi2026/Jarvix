@@ -152,4 +152,41 @@ class LlmAgentPlannerTest {
         assertEquals("Tum Hi Ho", explicitAction.query)
         assertEquals("youtube music", explicitAction.appNameOrPackage)
     }
+
+    @Test
+    fun routeWithLlm_andParseUiStepJson_supportComparisonSubAgent() = kotlinx.coroutines.test.runTest {
+        val provider = object : com.example.jarvix.domain.provider.LlmProvider {
+            override fun getProviderId() = "test"
+            override fun getProviderName() = "Test"
+            override suspend fun isAvailable() = true
+            override suspend fun generateResponse(
+                prompt: String,
+                options: com.example.jarvix.domain.provider.LlmOptions
+            ): String = """{"tool":"research_compare_agent","goal":"Compare 3 groceries across Blinkit, BigBasket and Zepto"}"""
+
+            override suspend fun generateResponseStream(
+                prompt: String,
+                options: com.example.jarvix.domain.provider.LlmOptions
+            ) = kotlinx.coroutines.flow.flowOf(
+                com.example.jarvix.domain.provider.LlmChunk(generateResponse(prompt, options), true)
+            )
+        }
+
+        val decision = LlmAgentPlanner.routeWithLlm("Compare prices", provider)
+        assertTrue(decision is LlmRouteDecision.StartResearchCompareAgent)
+        assertEquals(
+            "Compare 3 groceries across Blinkit, BigBasket and Zepto",
+            (decision as LlmRouteDecision.StartResearchCompareAgent).goal
+        )
+
+        val finding = LlmAgentPlanner.parseUiStepJson(
+            """{"action":"record_finding","title":"IndiGo 6E-204","variant":"06:15-08:40 Non-stop","price":"4,520","done_subtask":true}""",
+            emptyMap()
+        ) as UiStepDecision.ExecuteAction
+        val rf = finding.action as UIAction.RecordFinding
+        assertEquals("IndiGo 6E-204", rf.title)
+        assertEquals("06:15-08:40 Non-stop", rf.variantOrTiming)
+        assertEquals(4520.0, rf.priceInr!!, 0.01)
+        assertTrue(rf.doneSubtask)
+    }
 }

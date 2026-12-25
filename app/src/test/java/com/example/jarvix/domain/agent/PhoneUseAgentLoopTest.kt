@@ -338,4 +338,100 @@ class PhoneUseAgentLoopTest {
         assertEquals(ExecutionState.COMPLETED, res.finalState)
         assertTrue(logs.any { it.contains("PERMISSION_NOT_GRANTED") })
     }
+
+    @Test
+    fun oldCartFound_supportsClearAndKeepSecondaryOption() = runTest {
+        val controller = ScriptedController(
+            mutableListOf(ScreenObservation(listOf(button("Cart"), button("Milk"), button("Checkout")), 1080, 2400, 2f, 0, "com.example.shop"))
+        )
+        val llm = ScriptedLlmProvider(
+            ArrayDeque(
+                listOf(
+                    """{"action":"old_cart_found","summary":"2 old items found in cart"}""",
+                    """{"action":"done","summary":"Continued after user decision"}"""
+                )
+            )
+        )
+        val loop = PhoneUseAgentLoop(HardGuardrailEngine(), ScreenCaptureCoordinator(0L), RecordingOverlay())
+        val updates = mutableListOf<AgentStepUpdate>()
+
+        val job = async {
+            loop.run("Compare cart", controller, llm, null, AgentOperationMode.DRIVE, null) {
+                updates.add(it)
+            }
+        }
+        advanceUntilIdle()
+        assertTrue(updates.any { it.pauseReason == AgentPauseReason.EXISTING_CART_DECISION })
+
+        loop.resolvePause(PauseResolution.SECONDARY_OPTION)
+        val res = job.await()
+        assertEquals(ExecutionState.COMPLETED, res.finalState)
+    }
+
+    @Test
+    fun loginWall_guestAttemptTwice_triggersLoginRequiredBlocked() = runTest {
+        val controller = ScriptedController(
+            mutableListOf(ScreenObservation(listOf(button("Sign In"), button("Guest"), button("Home")), 1080, 2400, 2f, 0, "com.example.shop"))
+        )
+        val llm = ScriptedLlmProvider(
+            ArrayDeque(
+                listOf(
+                    """{"action":"login_wall","message":"Login required to checkout"}""",
+                    """{"action":"login_wall","message":"Guest mode not allowed"}"""
+                )
+            )
+        )
+        val loop = PhoneUseAgentLoop(HardGuardrailEngine(), ScreenCaptureCoordinator(0L), RecordingOverlay())
+        val updates = mutableListOf<AgentStepUpdate>()
+
+        val job = async {
+            loop.run("Compare checkout", controller, llm, null, AgentOperationMode.DRIVE, null) {
+                updates.add(it)
+            }
+        }
+        advanceUntilIdle()
+        assertTrue(updates.any { it.pauseReason == AgentPauseReason.LOGIN_CHOICE })
+
+        loop.resolvePause(PauseResolution.SECONDARY_OPTION)
+        advanceUntilIdle()
+        assertTrue(updates.any { it.pauseReason == AgentPauseReason.LOGIN_REQUIRED_BLOCKED })
+
+        loop.resolvePause(PauseResolution.CANCEL)
+        val res = job.await()
+        assertEquals(ExecutionState.CANCELLED, res.finalState)
+    }
+
+    @Test
+    fun manualCouponTap_deniedSoftlyWithoutHaltingLoop() = runTest {
+        val controller = ScriptedController(
+            mutableListOf(
+                ScreenObservation(listOf(button("Apply Coupon"), button("Checkout"), button("Home")), 1080, 2400, 2f, 0, "com.example.shop"),
+                ScreenObservation(listOf(button("Total ₹250"), button("Back"), button("Home")), 1080, 2400, 2f, 0, "com.example.shop")
+            )
+        )
+        val llm = ScriptedLlmProvider(
+            ArrayDeque(
+                listOf(
+                    """{"action":"tap_node","node_id":0,"reason":"Apply coupon"}""",
+                    """{"action":"done","summary":"Recorded base checkout price"}"""
+                )
+            )
+        )
+        val loop = PhoneUseAgentLoop(HardGuardrailEngine(), ScreenCaptureCoordinator(0L), RecordingOverlay())
+        val logs = mutableListOf<String>()
+
+        val res = loop.run(
+            goal = "Check final price",
+            controller = controller,
+            llmProvider = llm,
+            modelName = null,
+            mode = AgentOperationMode.DRIVE,
+            appResolver = null,
+            allowPrePaymentReview = true,
+            blockManualCoupons = true
+        ) { upd -> upd.logLine?.let(logs::add) }
+
+        assertEquals(ExecutionState.COMPLETED, res.finalState)
+        assertTrue(controller.executedActions.isEmpty())
+    }
 }

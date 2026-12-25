@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.jarvix.accessibility.JarvixAccessibilityService
 import com.example.jarvix.data.datastore.CallConfirmationMode
 import com.example.jarvix.data.datastore.SearchEngine
+import com.example.jarvix.data.entity.PriceSnapshotEntity
 import com.example.jarvix.data.repository.MemoryRepository
 import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
 import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
@@ -42,6 +43,15 @@ import com.example.jarvix.domain.model.UIAction
 import com.example.jarvix.domain.model.UiTarget
 import com.example.jarvix.domain.overlay.NoOpOverlayController
 import com.example.jarvix.domain.overlay.OverlayController
+import com.example.jarvix.domain.research.AppUiMacroCache
+import com.example.jarvix.domain.research.ComparisonReport
+import com.example.jarvix.domain.research.ComparisonSubAgentRunner
+import com.example.jarvix.domain.research.ComparisonSynthesizer
+import com.example.jarvix.domain.research.ComplexTaskDecomposer
+import com.example.jarvix.domain.research.DecomposeResult
+import com.example.jarvix.domain.research.SavedAddressEntry
+import com.example.jarvix.domain.research.SavedLocationProfile
+import com.example.jarvix.service.PriceWatchWorker
 import com.example.jarvix.domain.planner.AgentPlanner
 import com.example.jarvix.domain.planner.DefaultAgentPlanner
 import com.example.jarvix.domain.planner.ExecutionPlan
@@ -104,6 +114,13 @@ private sealed interface PendingVoiceCall {
     ) : PendingVoiceCall
 }
 
+private data class PendingComparisonClarification(
+    val originalGoal: String,
+    val savedProfile: SavedLocationProfile,
+    val llmProvider: LlmProvider,
+    val modelName: String?
+)
+
 private data class ActiveContextSnapshot(
     val task: String,
     val foregroundPackage: String?,
@@ -127,7 +144,12 @@ data class OrchestratorState(
     val isInstantActionReply: Boolean = false,
     val operationMode: AgentOperationMode = AgentOperationMode.DRIVE,
     val pauseReason: AgentPauseReason = AgentPauseReason.NONE,
-    val guideHint: GuideOverlayHint? = null
+    val guideHint: GuideOverlayHint? = null,
+    val comparisonProgressText: String? = null,
+    val latestComparisonReport: ComparisonReport? = null,
+    val awaitingComparisonClarification: Boolean = false,
+    val savedAddresses: List<SavedAddressEntry> = emptyList(),
+    val priceWatchStatus: String? = null
 )
 
 private data class PendingExecution(
@@ -167,6 +189,8 @@ class AIOrchestrator(
     @Volatile private var screenCaptureCoordinator: ScreenCaptureCoordinator = ScreenCaptureCoordinator()
     @Volatile private var overlayController: OverlayController = NoOpOverlayController
     @Volatile private var activeAgentLoop: PhoneUseAgentLoop? = null
+    @Volatile private var activeComparisonRunner: ComparisonSubAgentRunner? = null
+    @Volatile private var pendingComparisonClarification: PendingComparisonClarification? = null
 
     private val conversationHistory = ArrayDeque<Pair<String, String>>()
 
@@ -190,6 +214,84 @@ class AIOrchestrator(
     }
     fun setOperationMode(mode: AgentOperationMode) {
         _state.update { it.copy(operationMode = mode) }
+    }
+    fun setSavedAddresses(addresses: List<SavedAddressEntry>) {
+        _state.update { it.copy(savedAddresses = addresses) }
+    }
+    fun selectClarificationAddress(entry: SavedAddressEntry) {
+        val pending = pendingComparisonClarification ?: return
+        pendingComparisonClarification = null
+        val display = entry.displayText().ifBlank { entry.label }
+        appendChatMessage(ChatRole.USER, "Use ${entry.label}: $display")
+        _state.update { it.copy(awaitingComparisonClarification = false) }
+        activeJob = viewModelScope.launch {
+            memoryRepository?.systemMemoryDataStore?.upsertSavedAddress(entry.copy(isDefault = true))
+            runResearchCompareAgent(
+                goal = "${pending.originalGoal} (Use location: $display)",
+                llmProvider = pending.llmProvider,
+                modelName = pending.modelName,
+                skipClarification = true
+            )
+        }
+    }
+    fun applyDetectedGpsLocation(city: String, pincode: String, addressLine: String) {
+        val entry = SavedAddressEntry(
+            id = "gps_current",
+            label = "Current",
+            city = city,
+            pincode = pincode,
+            addressLine = addressLine,
+            isDefault = true
+        )
+        val pending = pendingComparisonClarification
+        if (pending != null && _state.value.awaitingComparisonClarification) {
+            selectClarificationAddress(entry)
+        } else {
+            viewModelScope.launch {
+                memoryRepository?.systemMemoryDataStore?.upsertSavedAddress(entry)
+                appendLog("Updated location via GPS: ${entry.displayText()}")
+            }
+        }
+    }
+    fun skipClarificationAndRun() {
+        val pending = pendingComparisonClarification ?: return
+        pendingComparisonClarification = null
+        _state.update { it.copy(awaitingComparisonClarification = false) }
+        activeJob = viewModelScope.launch {
+            runResearchCompareAgent(
+                goal = pending.originalGoal,
+                llmProvider = pending.llmProvider,
+                modelName = pending.modelName,
+                skipClarification = true
+            )
+        }
+    }
+    fun addComparisonWinnerToCart(platformName: String, items: List<String>) {
+        val cleanItems = items.filter { it.isNotBlank() }.distinct()
+        if (cleanItems.isEmpty()) return
+        val goal = "Open $platformName and add these items to cart (do NOT clear existing cart, and STOP before Checkout/Pay): ${cleanItems.joinToString(", ")}"
+        submitTask(goal)
+    }
+    fun watchComparisonPrice(
+        context: android.content.Context,
+        goal: String,
+        targetPriceInr: Double? = null,
+        lastBestPriceInr: Double? = null
+    ) {
+        viewModelScope.launch {
+            val normQuery = goal.lowercase().trim().take(100)
+            memoryRepository?.savePriceWatch(
+                goal = goal,
+                normalizedQuery = normQuery,
+                targetPriceInr = targetPriceInr,
+                intervalHours = 24,
+                lastBestPriceInr = lastBestPriceInr
+            )
+            PriceWatchWorker.schedule(context, 24L)
+            val msg = "Price watch scheduled (24h reminder) for: ${goal.take(50)}"
+            _state.update { it.copy(priceWatchStatus = msg) }
+            appendLog(msg)
+        }
     }
 
     fun clearChatHistory() {
@@ -273,6 +375,59 @@ class AIOrchestrator(
     fun submitTask(task: String) {
         val trimmedTask = task.trim()
         if (trimmedTask.isEmpty()) return
+
+        // 0b. Handle verbal/text reply to a pending comparison clarification (e.g. confirm saved address or give new pincode/date/time)
+        val compClarify = pendingComparisonClarification
+        if (compClarify != null && _state.value.currentState == ExecutionState.PARTIAL) {
+            appendChatMessage(ChatRole.USER, trimmedTask)
+            pendingComparisonClarification = null
+            _state.update { it.copy(awaitingComparisonClarification = false) }
+            when (VoiceConfirmationParser.parse(trimmedTask)) {
+                VoiceConfirmationReply.Cancel -> {
+                    val msg = "Okay, cancelled the comparison."
+                    appendChatMessage(ChatRole.ASSISTANT, msg)
+                    appendLog(msg)
+                    _state.update { it.copy(currentState = ExecutionState.CANCELLED, comparisonProgressText = null) }
+                    emitSpokenReply(msg, SpokenReplyMode.FOLLOW_UP_3S)
+                    return
+                }
+                VoiceConfirmationReply.Confirm -> {
+                    val savedNote = if (compClarify.savedProfile.hasLocation()) {
+                        " (Use saved location: ${compClarify.savedProfile.displayLocation()})"
+                    } else ""
+                    activeJob = viewModelScope.launch {
+                        runResearchCompareAgent(
+                            goal = compClarify.originalGoal + savedNote,
+                            llmProvider = compClarify.llmProvider,
+                            modelName = compClarify.modelName,
+                            skipClarification = true
+                        )
+                    }
+                    return
+                }
+                else -> {
+                    val detectedPincode = ComplexTaskDecomposer.extractIndianPincode(trimmedTask)
+                    val mergedGoal = "${compClarify.originalGoal} (User details: $trimmedTask)"
+                    activeJob = viewModelScope.launch {
+                        if (detectedPincode != null) {
+                            memoryRepository?.systemMemoryDataStore?.setSavedDefaultLocation(
+                                city = "",
+                                pincode = detectedPincode,
+                                addressLabel = trimmedTask.take(60)
+                            )
+                            appendLog("Saved default pincode/location on device: $detectedPincode")
+                        }
+                        runResearchCompareAgent(
+                            goal = mergedGoal,
+                            llmProvider = compClarify.llmProvider,
+                            modelName = compClarify.modelName,
+                            skipClarification = true
+                        )
+                    }
+                    return
+                }
+            }
+        }
 
         // 0. Handle verbal reply to a pending voice call confirmation / multi-contact disambiguation!
         val voiceCall = pendingVoiceCall
@@ -465,7 +620,17 @@ class AIOrchestrator(
                             runClosedLoopUiAgent(decision.goal, activeLlm, cloudModel)
                             return@launch
                         }
+                        is LlmRouteDecision.StartResearchCompareAgent -> {
+                            appendLog("AI routed to Autonomous Comparison Sub-Agent: ${decision.goal}")
+                            runResearchCompareAgent(decision.goal, activeLlm, cloudModel)
+                            return@launch
+                        }
                         LlmRouteDecision.AnswerAsConversation -> {
+                            if (LlmAgentPlanner.isFlightComparisonQuery(trimmedTask) || LlmAgentPlanner.isMultiAppCompareQuery(trimmedTask)) {
+                                appendLog("AI router produced conversation but query asks for comparison/flight: starting Autonomous Sub-Agent")
+                                runResearchCompareAgent(trimmedTask, activeLlm, cloudModel)
+                                return@launch
+                            }
                             val localPlan = agentPlanner.createPlan(trimmedTask, null, appResolver)
                             if (localPlan.isExecutable && localPlan.steps.any { it.action is UIAction.PlayMedia }) {
                                 appendLog("Local media-play override: executing ${localPlan.steps.first().description}")
@@ -481,7 +646,22 @@ class AIOrchestrator(
                         }
                         LlmRouteDecision.FallbackToLocalPlanner -> {
                             appendLog("AI router unavailable; falling back to local offline planner...")
+                            if (LlmAgentPlanner.isFlightComparisonQuery(trimmedTask) || LlmAgentPlanner.isMultiAppCompareQuery(trimmedTask)) {
+                                appendLog("Local fallback: routing flight/compare query to Autonomous Sub-Agent")
+                                runResearchCompareAgent(trimmedTask, activeLlm, cloudModel)
+                                return@launch
+                            }
                         }
+                    }
+                }
+
+                if (LlmAgentPlanner.isFlightComparisonQuery(trimmedTask) || LlmAgentPlanner.isMultiAppCompareQuery(trimmedTask)) {
+                    appendLog("Deterministic fallback: routing flight/compare query to Autonomous Sub-Agent")
+                    val provider = activeLlm ?: getActiveLlmProvider()
+                    if (provider != null) {
+                        val cloudModel = memoryRepository?.systemMemoryDataStore?.cloudModelNameFlow?.firstOrNull()
+                        runResearchCompareAgent(trimmedTask, provider, cloudModel)
+                        return@launch
                     }
                 }
 
@@ -730,6 +910,18 @@ class AIOrchestrator(
             agentLoop.resolvePause(PauseResolution.RESUME)
             return
         }
+        val compareRunner = activeComparisonRunner
+        if (compareRunner != null && _state.value.currentState in pausedStates) {
+            _state.update {
+                it.copy(
+                    pendingApprovalDescription = null,
+                    pauseReason = AgentPauseReason.NONE,
+                    guideHint = null
+                )
+            }
+            compareRunner.resolvePause(PauseResolution.RESUME)
+            return
+        }
         val voiceCall = pendingVoiceCall
         if (voiceCall is PendingVoiceCall.Confirm) {
             pendingVoiceCall = null
@@ -783,6 +975,18 @@ class AIOrchestrator(
             agentLoop.resolvePause(PauseResolution.CANCEL)
             return
         }
+        val compareRunner = activeComparisonRunner
+        if (compareRunner != null && _state.value.currentState in pausedStates) {
+            _state.update {
+                it.copy(
+                    pendingApprovalDescription = null,
+                    pauseReason = AgentPauseReason.NONE,
+                    guideHint = null
+                )
+            }
+            compareRunner.resolvePause(PauseResolution.CANCEL)
+            return
+        }
         val hadVoiceCall = pendingVoiceCall != null
         pendingVoiceCall = null
         val pending = pendingExecution
@@ -796,6 +1000,201 @@ class AIOrchestrator(
                 pendingApprovalDescription = null,
                 logMessages = (it.logMessages + "User rejected high-risk action. Task cancelled.").takeLast(MAX_LOG_LINES)
             )
+        }
+    }
+
+    fun skipCurrentComparisonCell() {
+        val compareRunner = activeComparisonRunner ?: return
+        _state.update {
+            it.copy(
+                pendingApprovalDescription = null,
+                pauseReason = AgentPauseReason.NONE,
+                guideHint = null,
+                logMessages = (it.logMessages + "User skipped current comparison app/cell.").takeLast(MAX_LOG_LINES)
+            )
+        }
+        compareRunner.resolvePause(PauseResolution.SKIP_CELL)
+    }
+
+    fun selectSecondaryPauseOption() {
+        val pausedStates = setOf(
+            ExecutionState.WAITING_APPROVAL,
+            ExecutionState.HARD_PAUSED,
+            ExecutionState.HANDOVER_USER
+        )
+        if (_state.value.currentState !in pausedStates) return
+        val agentLoop = activeAgentLoop
+        if (agentLoop != null) {
+            _state.update {
+                it.copy(
+                    pendingApprovalDescription = null,
+                    pauseReason = AgentPauseReason.NONE,
+                    guideHint = null
+                )
+            }
+            agentLoop.resolvePause(PauseResolution.SECONDARY_OPTION)
+            return
+        }
+        val compareRunner = activeComparisonRunner
+        if (compareRunner != null) {
+            _state.update {
+                it.copy(
+                    pendingApprovalDescription = null,
+                    pauseReason = AgentPauseReason.NONE,
+                    guideHint = null
+                )
+            }
+            compareRunner.resolvePause(PauseResolution.SECONDARY_OPTION)
+        }
+    }
+
+    private suspend fun runResearchCompareAgent(
+        goal: String,
+        llmProvider: LlmProvider,
+        modelName: String?,
+        skipClarification: Boolean = false
+    ) {
+        val controller = getController()
+        val adapterName = (controller as? ExecutionRouter)?.getActiveAdapter()?.javaClass?.simpleName
+            ?: if (controller is ExecutionRouter) "None Available" else controller.javaClass.simpleName
+        val ds = memoryRepository?.systemMemoryDataStore
+        val strictConfirm = ds?.strictActionConfirmationFlow?.firstOrNull() ?: true
+        val savedProfile = SavedLocationProfile(
+            city = ds?.savedDefaultCityFlow?.firstOrNull().orEmpty(),
+            pincode = ds?.savedDefaultPincodeFlow?.firstOrNull().orEmpty(),
+            addressLabel = ds?.savedDefaultAddressLabelFlow?.firstOrNull().orEmpty(),
+            flightPreference = ds?.savedFlightPreferencesFlow?.firstOrNull() ?: "1 Adult, Economy"
+        )
+
+        _state.update {
+            it.copy(
+                activeAdapterName = adapterName,
+                currentState = ExecutionState.PLANNING,
+                comparisonProgressText = "Decomposing comparison plan...",
+                latestComparisonReport = null,
+                pauseReason = AgentPauseReason.NONE
+            )
+        }
+
+        val decomposeResult = ComplexTaskDecomposer.decomposeOrClarify(
+            goal = goal,
+            llmProvider = llmProvider,
+            modelName = modelName,
+            appResolver = appResolver,
+            savedProfile = savedProfile,
+            skipClarification = skipClarification
+        )
+
+        val plan = when (decomposeResult) {
+            is DecomposeResult.NeedsClarification -> {
+                pendingComparisonClarification = PendingComparisonClarification(
+                    originalGoal = goal,
+                    savedProfile = savedProfile,
+                    llmProvider = llmProvider,
+                    modelName = modelName
+                )
+                appendChatMessage(ChatRole.ASSISTANT, decomposeResult.question)
+                appendLog("Comparison needs clarification: ${decomposeResult.missingFields.joinToString()}")
+                _state.update {
+                    it.copy(
+                        currentState = ExecutionState.PARTIAL,
+                        comparisonProgressText = null,
+                        awaitingComparisonClarification = true
+                    )
+                }
+                emitSpokenReply(decomposeResult.question, SpokenReplyMode.CONFIRMATION_LISTEN)
+                return
+            }
+            is DecomposeResult.Ready -> decomposeResult.plan
+        }
+
+        // Load previous recorded prices for trend deltas (e.g., ↓ ₹40 vs last check)
+        val previousBestPrices = mutableMapOf<String, Double>()
+        for (cell in plan.cells) {
+            val qNorm = cell.query.lowercase().trim()
+            val prev = memoryRepository?.getLatestPriceSnapshot(qNorm, cell.platformName)
+            if (prev != null) {
+                previousBestPrices[ComparisonSynthesizer.priceKey(cell.query, cell.platformName)] = prev.priceInr
+            }
+        }
+
+        val runner = ComparisonSubAgentRunner(
+            guardrailEngine = hardGuardrailEngine,
+            captureCoordinator = screenCaptureCoordinator,
+            overlayController = overlayController,
+            liveForegroundPackageProvider = { JarvixAccessibilityService.foregroundPackageFlow.value },
+            macroCache = AppUiMacroCache(memoryRepository)
+        )
+        activeComparisonRunner = runner
+
+        try {
+            val report = runner.runPlan(
+                plan = plan,
+                controller = controller,
+                llmProvider = llmProvider,
+                modelName = modelName,
+                appResolver = appResolver,
+                strictConfirmation = strictConfirm,
+                previousBestPrices = previousBestPrices
+            ) { progress ->
+                val stepUpd = progress.stepUpdate
+                _state.update { cur ->
+                    val nextLogs = if (!stepUpd?.logLine.isNullOrBlank()) {
+                        (cur.logMessages + stepUpd!!.logLine!!).takeLast(MAX_LOG_LINES)
+                    } else {
+                        cur.logMessages
+                    }
+                    cur.copy(
+                        currentState = stepUpd?.state ?: ExecutionState.RUNNING,
+                        currentStepIndex = progress.cellIndex + 1,
+                        totalSteps = progress.totalCells,
+                        comparisonProgressText = progress.label,
+                        awaitingComparisonClarification = false,
+                        pauseReason = stepUpd?.pauseReason ?: AgentPauseReason.NONE,
+                        pendingApprovalDescription = stepUpd?.pendingMessage,
+                        logMessages = nextLogs
+                    )
+                }
+            }
+
+            // Persist new price snapshots to Room for future delta comparisons
+            val snapshots = report.cellResults.flatMap { cr ->
+                cr.findings.mapNotNull { f ->
+                    val p = f.priceInr ?: return@mapNotNull null
+                    if (!f.available) return@mapNotNull null
+                    PriceSnapshotEntity(
+                        normalizedQuery = f.query.lowercase().trim(),
+                        platform = f.platform,
+                        title = f.title,
+                        variantOrTiming = f.variantOrTiming,
+                        priceInr = p
+                    )
+                }
+            }
+            if (snapshots.isNotEmpty()) {
+                memoryRepository?.recordPriceSnapshots(snapshots)
+            }
+
+            appendChatMessage(ChatRole.ASSISTANT, report.markdownSummary)
+            appendLog("Comparison Sub-Agent finished: ${report.bestOverallRecommendation}")
+            _state.update {
+                it.copy(
+                    currentState = ExecutionState.COMPLETED,
+                    comparisonProgressText = null,
+                    awaitingComparisonClarification = false,
+                    latestComparisonReport = report,
+                    pendingApprovalDescription = null,
+                    pauseReason = AgentPauseReason.NONE
+                )
+            }
+            emitSpokenReply(report.spokenSummary, SpokenReplyMode.FOLLOW_UP_3S)
+            memoryRepository?.saveEpisodicMemory(
+                eventDescription = "Comparison Report: $goal",
+                context = report.bestOverallRecommendation
+            )
+        } finally {
+            activeComparisonRunner = null
+            overlayController.hideAll()
         }
     }
 
@@ -1406,18 +1805,23 @@ class AIOrchestrator(
             ExecutionState.HARD_PAUSED,
             ExecutionState.HANDOVER_USER
         )
-        if (activeJob?.isActive == true || isPausedOrWaiting || activeAgentLoop != null) {
+        if (activeJob?.isActive == true || isPausedOrWaiting || activeAgentLoop != null || activeComparisonRunner != null) {
             val currentTask = _state.value.currentTask
             pendingExecution = null
             pendingVoiceCall = null
+            pendingComparisonClarification = null
             activeAgentLoop?.resolvePause(PauseResolution.CANCEL)
             activeAgentLoop = null
+            activeComparisonRunner?.resolvePause(PauseResolution.CANCEL)
+            activeComparisonRunner = null
             overlayController.hideAll()
             activeJob?.cancel()
             _state.update {
                 it.copy(
                     currentState = ExecutionState.CANCELLED,
                     pendingApprovalDescription = null,
+                    comparisonProgressText = null,
+                    awaitingComparisonClarification = false,
                     pauseReason = AgentPauseReason.NONE,
                     guideHint = null,
                     streamingResponse = "",
@@ -1440,6 +1844,10 @@ class AIOrchestrator(
         is UIAction.GuideHighlight -> "Guide(${action.label})"
         is UIAction.HandoverUser -> "Handover(${action.reasonType})"
         is UIAction.RequestScreenshot -> "RequestScreenshot(${action.reason})"
+        is UIAction.OpenWebUrl -> "OpenWebUrl(${action.url})"
+        is UIAction.RecordFinding -> "RecordFinding(${action.title}, ₹${action.priceInr ?: "-"})"
+        is UIAction.OldCartFound -> "OldCartFound(${action.summary})"
+        is UIAction.LoginWall -> "LoginWall(${action.message})"
         is UIAction.LongPress -> "LongPress(target=${action.target.text ?: action.target.contentDescription ?: "target"})"
         is UIAction.InputText -> {
             val lowerTarget = action.target.allCandidateLabels().joinToString(" ").lowercase()

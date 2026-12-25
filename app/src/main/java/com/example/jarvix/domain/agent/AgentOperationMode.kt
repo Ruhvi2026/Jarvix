@@ -19,7 +19,10 @@ enum class AgentPauseReason {
     PAYMENT_CONFIRM,
     HIGH_RISK_CONFIRM,
     NETWORK_LOST,
-    FLAG_SECURE_BLOCKED
+    FLAG_SECURE_BLOCKED,
+    EXISTING_CART_DECISION,
+    LOGIN_CHOICE,
+    LOGIN_REQUIRED_BLOCKED
 }
 
 data class GuideOverlayHint(

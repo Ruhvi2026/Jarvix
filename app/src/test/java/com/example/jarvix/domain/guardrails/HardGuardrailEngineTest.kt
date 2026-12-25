@@ -113,4 +113,76 @@ class HardGuardrailEngineTest {
         val launchBank = engine.evaluateAction(UIAction.LaunchTarget("com.sbi.lotusintouch"))
         assertTrue(launchBank is GuardrailVerdict.HardPause)
     }
+
+    @Test
+    fun evaluateScreen_ignoresPromoBannersAndDeliveryPincode_pausesOnEditableCardCvvInput() {
+        val engine = HardGuardrailEngine()
+
+        // Non-editable promo banners & delivery pincode should NOT trigger hard pause
+        val promoScreen = screen(
+            "com.grofers.customerapp",
+            listOf(
+                element(text = "Get 10% off with HDFC Credit Card", clickable = false),
+                element(text = "Save CVV-free instant checkout banner", clickable = false),
+                element(text = "Enter Delivery Pincode 700091", clickable = true)
+            )
+        )
+        assertEquals(GuardrailVerdict.Allow, engine.evaluateScreen(promoScreen))
+
+        // Actual editable CVV / card / UPI PIN input MUST trigger BANKING_BLOCKED
+        val editableCvv = UiElement(
+            text = null,
+            contentDescription = "Enter CVV",
+            viewIdResourceName = "input_cvv",
+            className = "android.widget.EditText",
+            bounds = Rect(0, 0, 200, 80),
+            isClickable = true,
+            isEditable = true,
+            isScrollable = false,
+            isPassword = true
+        )
+        val cvvVerdict = engine.evaluateScreen(screen("com.example.shop", listOf(editableCvv)))
+        assertTrue(cvvVerdict is GuardrailVerdict.HardPause)
+        assertEquals(AgentPauseReason.BANKING_BLOCKED, (cvvVerdict as GuardrailVerdict.HardPause).reason)
+    }
+
+    @Test
+    fun evaluateAction_twoStagePrePaymentReview_andManualCouponDeny() {
+        val engine = HardGuardrailEngine()
+
+        val viewCart = engine.evaluateAction(
+            action = UIAction.Tap(UiTarget(text = "View Cart")),
+            targetElement = element(text = "View Cart"),
+            allowPrePaymentReview = true,
+            blockManualCoupons = true
+        )
+        assertEquals(GuardrailVerdict.Allow, viewCart)
+
+        val checkout = engine.evaluateAction(
+            action = UIAction.Tap(UiTarget(text = "Proceed to Checkout")),
+            targetElement = element(text = "Proceed to Checkout"),
+            allowPrePaymentReview = true,
+            blockManualCoupons = true
+        )
+        assertEquals(GuardrailVerdict.Allow, checkout)
+
+        // Even with allowPrePaymentReview = true, actual payment buttons stay HARD-BLOCKED
+        val payNow = engine.evaluateAction(
+            action = UIAction.Tap(UiTarget(text = "Place Order")),
+            targetElement = element(text = "Place Order"),
+            allowPrePaymentReview = true,
+            blockManualCoupons = true
+        )
+        assertTrue(payNow is GuardrailVerdict.HardPause)
+        assertEquals(AgentPauseReason.PAYMENT_CONFIRM, (payNow as GuardrailVerdict.HardPause).reason)
+
+        // Manual coupon / bank offer taps are denied softly without halting the loop
+        val couponTap = engine.evaluateAction(
+            action = UIAction.Tap(UiTarget(text = "Apply Coupon")),
+            targetElement = element(text = "Apply Coupon"),
+            allowPrePaymentReview = true,
+            blockManualCoupons = true
+        )
+        assertTrue(couponTap is GuardrailVerdict.DenyStep)
+    }
 }

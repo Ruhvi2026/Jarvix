@@ -8,11 +8,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.jarvix.data.dao.EpisodicMemoryDao
 import com.example.jarvix.data.dao.PreferredContactDao
+import com.example.jarvix.data.dao.PriceHistoryDao
 import com.example.jarvix.data.dao.ProceduralMemoryDao
 import com.example.jarvix.data.dao.SemanticMemoryDao
 import com.example.jarvix.data.dao.WorkingMemoryDao
 import com.example.jarvix.data.entity.EpisodicMemoryEntity
 import com.example.jarvix.data.entity.PreferredContactEntity
+import com.example.jarvix.data.entity.PriceSnapshotEntity
+import com.example.jarvix.data.entity.PriceWatchEntity
 import com.example.jarvix.data.entity.ProceduralMemoryEntity
 import com.example.jarvix.data.entity.SemanticMemoryEntity
 import com.example.jarvix.data.entity.WorkingMemoryEntity
@@ -23,9 +26,11 @@ import com.example.jarvix.data.entity.WorkingMemoryEntity
         EpisodicMemoryEntity::class,
         SemanticMemoryEntity::class,
         ProceduralMemoryEntity::class,
-        PreferredContactEntity::class
+        PreferredContactEntity::class,
+        PriceSnapshotEntity::class,
+        PriceWatchEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class MemoryDatabase : RoomDatabase() {
@@ -34,6 +39,7 @@ abstract class MemoryDatabase : RoomDatabase() {
     abstract fun semanticMemoryDao(): SemanticMemoryDao
     abstract fun proceduralMemoryDao(): ProceduralMemoryDao
     abstract fun preferredContactDao(): PreferredContactDao
+    abstract fun priceHistoryDao(): PriceHistoryDao
 
     companion object {
         @Volatile
@@ -65,6 +71,41 @@ abstract class MemoryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS price_snapshots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        normalizedQuery TEXT NOT NULL,
+                        platform TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        variantOrTiming TEXT,
+                        priceInr REAL NOT NULL,
+                        recordedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_price_snapshots_normalizedQuery_platform ON price_snapshots (normalizedQuery, platform)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_price_snapshots_recordedAt ON price_snapshots (recordedAt)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS price_watches (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        goal TEXT NOT NULL,
+                        normalizedQuery TEXT NOT NULL,
+                        targetPriceInr REAL,
+                        intervalHours INTEGER NOT NULL,
+                        isActive INTEGER NOT NULL,
+                        lastCheckedAt INTEGER NOT NULL,
+                        lastBestPriceInr REAL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_price_watches_isActive_lastCheckedAt ON price_watches (isActive, lastCheckedAt)")
+            }
+        }
+
         fun getDatabase(context: Context): MemoryDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -72,7 +113,7 @@ abstract class MemoryDatabase : RoomDatabase() {
                     MemoryDatabase::class.java,
                     "jarvix_memory_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

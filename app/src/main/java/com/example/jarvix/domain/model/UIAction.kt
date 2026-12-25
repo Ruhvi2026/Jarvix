@@ -101,4 +101,29 @@ sealed interface UIAction {
     data class RequestScreenshot(
         val reason: String
     ) : UIAction
+
+    // --- Research & Cross-App Comparison Actions ---
+    data class OpenWebUrl(
+        val url: String
+    ) : UIAction
+
+    data class RecordFinding(
+        val title: String,
+        val variantOrTiming: String? = null,
+        val priceInr: Double? = null,
+        val itemsSubtotalInr: Double? = null,
+        val feesBreakdown: String? = null,
+        val extraNote: String? = null,
+        val available: Boolean = true,
+        val doneSubtask: Boolean = true
+    ) : UIAction
+
+    data class OldCartFound(
+        val summary: String
+    ) : UIAction
+
+    data class LoginWall(
+        val canTryGuest: Boolean = true,
+        val message: String
+    ) : UIAction
 }

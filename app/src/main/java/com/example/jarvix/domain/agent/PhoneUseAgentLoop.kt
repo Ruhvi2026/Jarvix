@@ -22,6 +22,8 @@ import kotlinx.coroutines.delay
 
 enum class PauseResolution {
     RESUME,
+    SECONDARY_OPTION,
+    SKIP_CELL,
     CANCEL
 }
 
@@ -68,12 +70,19 @@ class PhoneUseAgentLoop(
         mode: AgentOperationMode,
         appResolver: AppResolver?,
         strictConfirmation: Boolean = true,
+        extraInstructions: String? = null,
+        hideOverlayOnExit: Boolean = true,
+        allowPrePaymentReview: Boolean = false,
+        blockManualCoupons: Boolean = false,
+        onFindingRecorded: ((UIAction.RecordFinding) -> Unit)? = null,
         onUpdate: (AgentStepUpdate) -> Unit
     ): AgentRunResult {
         val history = mutableListOf<String>()
+        val dynamicNotes = mutableListOf<String>()
         var forceScreenshotNext = false
         var lastStateHash: String? = null
         var consecutiveNoChangeCount = 0
+        var guestAttempted = false
 
         overlayController.showFloatingPill("Starting (${mode.label})...", mode, isPaused = false)
 
@@ -113,6 +122,9 @@ class PhoneUseAgentLoop(
                         if (res == PauseResolution.CANCEL) {
                             return AgentRunResult(ExecutionState.CANCELLED, "Stopped on protected screen.", screenVerdict.reason)
                         }
+                        if (res == PauseResolution.SKIP_CELL) {
+                            return AgentRunResult(ExecutionState.PARTIAL, "Skipped protected screen.", screenVerdict.reason)
+                        }
                         continue
                     }
                     is GuardrailVerdict.HandoverUser -> {
@@ -128,6 +140,9 @@ class PhoneUseAgentLoop(
                         )
                         if (res == PauseResolution.CANCEL) {
                             return AgentRunResult(ExecutionState.CANCELLED, "Cancelled during handover.", AgentPauseReason.CAPTCHA_HANDOVER)
+                        }
+                        if (res == PauseResolution.SKIP_CELL) {
+                            return AgentRunResult(ExecutionState.PARTIAL, "Skipped app during handover.", AgentPauseReason.CAPTCHA_HANDOVER)
                         }
                         continue
                     }
@@ -181,6 +196,11 @@ class PhoneUseAgentLoop(
                 )
                 overlayController.showFloatingPill("Step $step: Planning", mode, isPaused = false)
 
+                val combinedInstructions = buildString {
+                    if (!extraInstructions.isNullOrBlank()) appendLine(extraInstructions)
+                    dynamicNotes.forEach { appendLine(it) }
+                }.trim().ifBlank { null }
+
                 val decision = LlmAgentPlanner.planNextUiStep(
                     goal = goal,
                     prunedTreeJson = pruned.compactJson,
@@ -189,7 +209,8 @@ class PhoneUseAgentLoop(
                     llmProvider = llmProvider,
                     modelName = modelName,
                     screenshot = attachedImage,
-                    appResolver = appResolver
+                    appResolver = appResolver,
+                    extraInstructions = combinedInstructions
                 )
 
                 when (decision) {
@@ -223,6 +244,89 @@ class PhoneUseAgentLoop(
                     }
                     is UiStepDecision.ExecuteAction -> {
                         val action = decision.action
+                        if (action is UIAction.OldCartFound) {
+                            val res = awaitUserPause(
+                                state = ExecutionState.WAITING_APPROVAL,
+                                reason = AgentPauseReason.EXISTING_CART_DECISION,
+                                title = "Existing Cart Found",
+                                message = "${action.summary}\nDo you want to clear old cart items first, or keep them and proceed?",
+                                primaryLabel = "Clear Old Cart",
+                                secondaryLabel = "Keep Existing",
+                                step = step,
+                                mode = mode,
+                                onUpdate = onUpdate
+                            )
+                            when (res) {
+                                PauseResolution.RESUME -> {
+                                    dynamicNotes.add("USER DECISION: Clear/remove all existing old items from the cart first, then add the requested new items.")
+                                    history.add("Step $step: User chose CLEAR OLD CART.")
+                                }
+                                PauseResolution.SECONDARY_OPTION -> {
+                                    dynamicNotes.add("USER DECISION: Keep existing old items in the cart untouched and proceed with adding/comparing new items.")
+                                    history.add("Step $step: User chose KEEP EXISTING CART.")
+                                }
+                                PauseResolution.SKIP_CELL -> return AgentRunResult(ExecutionState.PARTIAL, "Skipped app at cart check.", AgentPauseReason.EXISTING_CART_DECISION)
+                                PauseResolution.CANCEL -> return AgentRunResult(ExecutionState.CANCELLED, "Stopped by user.", AgentPauseReason.EXISTING_CART_DECISION)
+                            }
+                            continue
+                        }
+                        if (action is UIAction.LoginWall) {
+                            if (guestAttempted || !action.canTryGuest) {
+                                val res = awaitUserPause(
+                                    state = ExecutionState.HANDOVER_USER,
+                                    reason = AgentPauseReason.LOGIN_REQUIRED_BLOCKED,
+                                    title = "Login Required to Proceed",
+                                    message = "${action.message}\nThis app does not allow continuing without login. Please log in manually and tap Continue, or Skip App.",
+                                    primaryLabel = "I Logged In",
+                                    secondaryLabel = "Skip App",
+                                    step = step,
+                                    mode = mode,
+                                    onUpdate = onUpdate
+                                )
+                                when (res) {
+                                    PauseResolution.RESUME -> {
+                                        guestAttempted = false
+                                        history.add("Step $step: User logged in and resumed.")
+                                    }
+                                    PauseResolution.SECONDARY_OPTION,
+                                    PauseResolution.SKIP_CELL -> return AgentRunResult(ExecutionState.PARTIAL, "Login required; app skipped.", AgentPauseReason.LOGIN_REQUIRED_BLOCKED)
+                                    PauseResolution.CANCEL -> return AgentRunResult(ExecutionState.CANCELLED, "Stopped at login wall.", AgentPauseReason.LOGIN_REQUIRED_BLOCKED)
+                                }
+                            } else {
+                                val res = awaitUserPause(
+                                    state = ExecutionState.HANDOVER_USER,
+                                    reason = AgentPauseReason.LOGIN_CHOICE,
+                                    title = "Login Prompt",
+                                    message = "${action.message}\nLog in manually and tap Continue, or tap Without Login to try continuing as guest.",
+                                    primaryLabel = "I Logged In",
+                                    secondaryLabel = "Without Login",
+                                    step = step,
+                                    mode = mode,
+                                    onUpdate = onUpdate
+                                )
+                                when (res) {
+                                    PauseResolution.RESUME -> {
+                                        history.add("Step $step: User logged in manually.")
+                                    }
+                                    PauseResolution.SECONDARY_OPTION -> {
+                                        guestAttempted = true
+                                        dynamicNotes.add("USER DECISION: Try to proceed WITHOUT logging in (tap Skip, Close, Not Now, Browse as Guest, or Back). If login blocks again, emit login_wall.")
+                                        history.add("Step $step: User chose TRY WITHOUT LOGIN.")
+                                    }
+                                    PauseResolution.SKIP_CELL -> return AgentRunResult(ExecutionState.PARTIAL, "Skipped app at login.", AgentPauseReason.LOGIN_CHOICE)
+                                    PauseResolution.CANCEL -> return AgentRunResult(ExecutionState.CANCELLED, "Stopped at login prompt.", AgentPauseReason.LOGIN_CHOICE)
+                                }
+                            }
+                            continue
+                        }
+                        if (action is UIAction.RecordFinding) {
+                            onFindingRecorded?.invoke(action)
+                            history.add("Step $step recorded: ${action.title} (${action.priceInr ?: "n/a"})")
+                            if (action.doneSubtask) {
+                                return AgentRunResult(ExecutionState.COMPLETED, "Recorded: ${action.title}")
+                            }
+                            continue
+                        }
                         if (action is UIAction.RequestScreenshot && !decision.requiresConfirmation) {
                             forceScreenshotNext = true
                             history.add("Step $step: Requested screenshot (${action.reason})")
@@ -232,10 +336,20 @@ class PhoneUseAgentLoop(
                         val actionVerdict = if (decision.requiresConfirmation) {
                             GuardrailVerdict.RequireConfirmation(decision.reason, com.example.jarvix.domain.autonomy.RiskLevel.HIGH)
                         } else {
-                            guardrailEngine.evaluateAction(action, decision.targetElement, strictConfirmation)
+                            guardrailEngine.evaluateAction(
+                                action = action,
+                                targetElement = decision.targetElement,
+                                strictConfirmation = strictConfirmation,
+                                allowPrePaymentReview = allowPrePaymentReview,
+                                blockManualCoupons = blockManualCoupons
+                            )
                         }
 
                         when (actionVerdict) {
+                            is GuardrailVerdict.DenyStep -> {
+                                history.add("Step $step blocked: ${actionVerdict.reason}")
+                                continue
+                            }
                             is GuardrailVerdict.HardPause -> {
                                 val res = awaitUserPause(
                                     state = ExecutionState.HARD_PAUSED,
@@ -266,6 +380,9 @@ class PhoneUseAgentLoop(
                                 )
                                 if (res == PauseResolution.CANCEL) {
                                     return AgentRunResult(ExecutionState.CANCELLED, actionVerdict.message, AgentPauseReason.CAPTCHA_HANDOVER)
+                                }
+                                if (res == PauseResolution.SKIP_CELL) {
+                                    return AgentRunResult(ExecutionState.PARTIAL, "Skipped app during handover.", AgentPauseReason.CAPTCHA_HANDOVER)
                                 }
                                 history.add("Step $step completed manual handover (${actionVerdict.reasonType})")
                                 continue
@@ -399,7 +516,9 @@ class PhoneUseAgentLoop(
         } finally {
             activePauseDeferred?.cancel()
             activePauseDeferred = null
-            overlayController.hideAll()
+            if (hideOverlayOnExit) {
+                overlayController.hideAll()
+            }
         }
     }
 
@@ -409,6 +528,7 @@ class PhoneUseAgentLoop(
         title: String,
         message: String,
         primaryLabel: String,
+        secondaryLabel: String = "Stop",
         step: Int,
         mode: AgentOperationMode,
         guideHint: GuideOverlayHint? = null,
@@ -433,9 +553,15 @@ class PhoneUseAgentLoop(
             title = title,
             message = message,
             primaryLabel = primaryLabel,
-            secondaryLabel = "Stop",
+            secondaryLabel = secondaryLabel,
             onPrimary = { deferred.complete(PauseResolution.RESUME) },
-            onSecondary = { deferred.complete(PauseResolution.CANCEL) }
+            onSecondary = {
+                if (secondaryLabel == "Stop") {
+                    deferred.complete(PauseResolution.CANCEL)
+                } else {
+                    deferred.complete(PauseResolution.SECONDARY_OPTION)
+                }
+            }
         )
         return try {
             deferred.await()

@@ -10,6 +10,7 @@ import java.util.Locale
 
 sealed interface GuardrailVerdict {
     data object Allow : GuardrailVerdict
+    data class DenyStep(val reason: String) : GuardrailVerdict
     data class HardPause(
         val reason: AgentPauseReason,
         val matchedTarget: String,
@@ -104,11 +105,28 @@ class HardGuardrailEngine(
             )
         }
 
-        if (CREDENTIAL_HARD_STOP_PATTERNS.any { combinedText.contains(it) }) {
+        val editableInputs = observation.elements.filter { it.isVisible && (it.isEditable || it.isPassword) }
+        val hasPasswordInput = editableInputs.any { it.isPassword }
+        val editableText = buildString {
+            editableInputs.forEach { elem ->
+                elem.text?.takeIf { it != "[REDACTED]" }?.let { append(it).append(' ') }
+                elem.contentDescription?.let { append(it).append(' ') }
+                elem.viewIdResourceName?.let { append(it).append(' ') }
+            }
+        }.lowercase(Locale.ROOT)
+
+        // Ignore promotional ads/banners ("10% off HDFC Credit Card", "CVV-free", "Delivery PIN code").
+        // Only hard-pause when an actual editable/password credential box is present on screen.
+        val hasCredentialInput = editableInputs.isNotEmpty() && (
+            CREDENTIAL_HARD_STOP_PATTERNS.any { editableText.contains(it) } ||
+                ((hasPasswordInput || editableInputs.any { isNumericPinOrCardInput(it) }) &&
+                    CREDENTIAL_HARD_STOP_PATTERNS.any { combinedText.contains(it) })
+            )
+        if (hasCredentialInput) {
             return GuardrailVerdict.HardPause(
                 reason = AgentPauseReason.BANKING_BLOCKED,
                 matchedTarget = "sensitive_payment_or_pin_field",
-                message = "Sensitive PIN, card, or banking field detected. Agent paused for your safety."
+                message = "Sensitive PIN, card, or CVV input field detected. Agent paused for your safety."
             )
         }
 
@@ -125,7 +143,9 @@ class HardGuardrailEngine(
     fun evaluateAction(
         action: UIAction,
         targetElement: UiElement? = null,
-        strictConfirmation: Boolean = true
+        strictConfirmation: Boolean = true,
+        allowPrePaymentReview: Boolean = false,
+        blockManualCoupons: Boolean = false
     ): GuardrailVerdict {
         when (action) {
             is UIAction.LaunchTarget -> {
@@ -159,11 +179,28 @@ class HardGuardrailEngine(
         }.lowercase(Locale.ROOT).trim()
 
         if (targetText.isNotBlank()) {
-            if (PAYMENT_ACTION_KEYWORDS.any { containsWordOrPhrase(targetText, it) }) {
+            // Never tap manual coupon / promo / bank-offer buttons during fair base-price comparison
+            if (blockManualCoupons && MANUAL_COUPON_OFFER_KEYWORDS.any { containsWordOrPhrase(targetText, it) }) {
+                return GuardrailVerdict.DenyStep(
+                    "Manual coupon or bank/card offer tap skipped. Keep any auto-applied coupon as-is and read the pre-payment total."
+                )
+            }
+
+            // Always block actual payment execution / gateway triggers
+            if (STRICT_PAY_KEYWORDS.any { containsWordOrPhrase(targetText, it) }) {
                 return GuardrailVerdict.HardPause(
                     reason = AgentPauseReason.PAYMENT_CONFIRM,
                     matchedTarget = targetText.take(60),
-                    message = "Payment or checkout action ('$targetText') blocked from auto-execution. Complete payment manually."
+                    message = "Payment action ('$targetText') blocked from auto-execution. Complete payment manually."
+                )
+            }
+
+            // Only allow Cart / Checkout / Review navigation when explicitly doing pre-payment comparison
+            if (!allowPrePaymentReview && PRE_PAYMENT_REVIEW_KEYWORDS.any { containsWordOrPhrase(targetText, it) }) {
+                return GuardrailVerdict.HardPause(
+                    reason = AgentPauseReason.PAYMENT_CONFIRM,
+                    matchedTarget = targetText.take(60),
+                    message = "Checkout action ('$targetText') blocked from auto-execution. Complete payment manually."
                 )
             }
 
@@ -176,6 +213,17 @@ class HardGuardrailEngine(
         }
 
         return GuardrailVerdict.Allow
+    }
+
+    private fun isNumericPinOrCardInput(elem: UiElement): Boolean {
+        val hint = buildString {
+            elem.contentDescription?.let { append(it).append(' ') }
+            elem.viewIdResourceName?.let { append(it).append(' ') }
+        }.lowercase(Locale.ROOT)
+        if (hint.contains("pincode") || hint.contains("pin code") || hint.contains("zip")) return false
+        return hint.contains("card") || hint.contains("cvv") || hint.contains("cvc") ||
+            hint.contains("expiry") || hint.contains("mpin") || hint.contains("upi") ||
+            hint.contains("password") || hint.contains("pin")
     }
 
     private fun containsWordOrPhrase(haystack: String, phrase: String): Boolean {
@@ -283,24 +331,44 @@ class HardGuardrailEngine(
             "cvv",
             "card number",
             "expiry date",
-            "debit card",
-            "credit card",
+            "credit card number",
+            "debit card number",
+            "enter credit card",
+            "enter debit card",
             "net banking password"
         )
 
-        private val PAYMENT_ACTION_KEYWORDS = listOf(
+        private val STRICT_PAY_KEYWORDS = listOf(
             "pay",
             "pay now",
             "proceed to pay",
             "place order",
-            "checkout",
-            "proceed to checkout",
             "confirm order",
+            "confirm & pay",
             "complete payment",
             "make payment",
+            "pay via upi",
             "transfer money",
             "send money",
             "buy now"
+        )
+
+        private val PRE_PAYMENT_REVIEW_KEYWORDS = listOf(
+            "checkout",
+            "proceed to checkout"
+        )
+
+        private val MANUAL_COUPON_OFFER_KEYWORDS = listOf(
+            "apply coupon",
+            "apply promo",
+            "have a coupon",
+            "have a promo",
+            "apply offer",
+            "bank offer",
+            "bank offers",
+            "card offer",
+            "card offers",
+            "use coupon"
         )
 
         private val IRREVERSIBLE_ACTION_KEYWORDS = listOf(

@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import com.example.jarvix.device.stt.WhisperSttProvider
+import com.example.jarvix.domain.research.SavedAddressCodec
+import com.example.jarvix.domain.research.SavedAddressEntry
 import java.io.IOException
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "system_memory")
@@ -81,6 +83,11 @@ class SystemMemoryDataStore(private val context: Context) {
         val STRICT_ACTION_CONFIRMATION = booleanPreferencesKey("strict_action_confirmation")
         val DEFAULT_MUSIC_APP = stringPreferencesKey("default_music_app")
         val ACTIVATION_MODE = stringPreferencesKey("activation_mode")
+        val SAVED_DEFAULT_CITY = stringPreferencesKey("saved_default_city")
+        val SAVED_DEFAULT_PINCODE = stringPreferencesKey("saved_default_pincode")
+        val SAVED_DEFAULT_ADDRESS_LABEL = stringPreferencesKey("saved_default_address_label")
+        val SAVED_FLIGHT_PREFERENCES = stringPreferencesKey("saved_flight_preferences")
+        val SAVED_ADDRESSES_JSON = stringPreferencesKey("saved_addresses_json")
     }
 
     private val encryptedSecrets: EncryptedSecretsStore by lazy {
@@ -117,6 +124,35 @@ class SystemMemoryDataStore(private val context: Context) {
     val customBlockedPackagesFlow: Flow<Set<String>> = safeData.map { it[CUSTOM_BLOCKED_PACKAGES] ?: emptySet() }
     val strictActionConfirmationFlow: Flow<Boolean> = safeData.map { it[STRICT_ACTION_CONFIRMATION] ?: true }
     val defaultMusicAppFlow: Flow<String> = safeData.map { it[DEFAULT_MUSIC_APP] ?: DEFAULT_MUSIC_APP_AUTO }
+    val savedDefaultCityFlow: Flow<String> = safeData.map { it[SAVED_DEFAULT_CITY] ?: "" }
+    val savedDefaultPincodeFlow: Flow<String> = safeData.map { it[SAVED_DEFAULT_PINCODE] ?: "" }
+    val savedDefaultAddressLabelFlow: Flow<String> = safeData.map { it[SAVED_DEFAULT_ADDRESS_LABEL] ?: "" }
+    val savedFlightPreferencesFlow: Flow<String> = safeData.map { it[SAVED_FLIGHT_PREFERENCES] ?: "1 Adult, Economy" }
+    val savedAddressesFlow: Flow<List<SavedAddressEntry>> = safeData.map { prefs ->
+        val raw = prefs[SAVED_ADDRESSES_JSON].orEmpty()
+        val parsed = if (raw.isNotBlank()) SavedAddressCodec.decode(raw) else emptyList()
+        if (parsed.isNotEmpty()) {
+            parsed
+        } else {
+            val legacyCity = prefs[SAVED_DEFAULT_CITY].orEmpty()
+            val legacyPin = prefs[SAVED_DEFAULT_PINCODE].orEmpty()
+            val legacyLabel = prefs[SAVED_DEFAULT_ADDRESS_LABEL].orEmpty()
+            if (legacyCity.isNotBlank() || legacyPin.isNotBlank() || legacyLabel.isNotBlank()) {
+                listOf(
+                    SavedAddressEntry(
+                        id = "default_home",
+                        label = "Home",
+                        city = legacyCity,
+                        pincode = legacyPin,
+                        addressLine = legacyLabel,
+                        isDefault = true
+                    )
+                )
+            } else {
+                emptyList()
+            }
+        }
+    }
     val activationModeFlow: Flow<String> = safeData.map {
         it[ACTIVATION_MODE] ?: if (it[WAKE_WORD_ENABLED] == true) ActivationMode.BOTH.key else ActivationMode.MANUAL_BUTTON.key
     }
@@ -160,6 +196,64 @@ class SystemMemoryDataStore(private val context: Context) {
     suspend fun setCustomBlockedPackages(packages: Set<String>) { context.dataStore.edit { it[CUSTOM_BLOCKED_PACKAGES] = packages } }
     suspend fun setStrictActionConfirmation(strict: Boolean) { context.dataStore.edit { it[STRICT_ACTION_CONFIRMATION] = strict } }
     suspend fun setDefaultMusicApp(packageName: String) { context.dataStore.edit { it[DEFAULT_MUSIC_APP] = packageName } }
+    suspend fun setSavedDefaultLocation(city: String, pincode: String, addressLabel: String) {
+        context.dataStore.edit {
+            if (city.isNotBlank()) it[SAVED_DEFAULT_CITY] = city.trim()
+            if (pincode.isNotBlank()) it[SAVED_DEFAULT_PINCODE] = pincode.trim()
+            if (addressLabel.isNotBlank()) it[SAVED_DEFAULT_ADDRESS_LABEL] = addressLabel.trim()
+        }
+    }
+    suspend fun clearSavedDefaultLocation() {
+        context.dataStore.edit {
+            it.remove(SAVED_DEFAULT_CITY)
+            it.remove(SAVED_DEFAULT_PINCODE)
+            it.remove(SAVED_DEFAULT_ADDRESS_LABEL)
+            it.remove(SAVED_ADDRESSES_JSON)
+        }
+    }
+    suspend fun upsertSavedAddress(entry: SavedAddressEntry) {
+        val current = savedAddressesFlow.firstOrNull().orEmpty().toMutableList()
+        val normalized = if (entry.isDefault || current.isEmpty()) entry.copy(isDefault = true) else entry
+        val existingIdx = current.indexOfFirst {
+            it.id == normalized.id || it.label.equals(normalized.label, ignoreCase = true)
+        }
+        if (normalized.isDefault) {
+            for (i in current.indices) {
+                current[i] = current[i].copy(isDefault = false)
+            }
+        }
+        if (existingIdx >= 0) current[existingIdx] = normalized else current.add(normalized)
+        persistAddressesAndSyncDefault(current)
+    }
+    suspend fun deleteSavedAddress(id: String) {
+        val current = savedAddressesFlow.firstOrNull().orEmpty().filterNot { it.id == id }.toMutableList()
+        if (current.isNotEmpty() && current.none { it.isDefault }) {
+            current[0] = current[0].copy(isDefault = true)
+        }
+        persistAddressesAndSyncDefault(current)
+    }
+    suspend fun setDefaultSavedAddress(id: String) {
+        val current = savedAddressesFlow.firstOrNull().orEmpty().map { it.copy(isDefault = it.id == id) }
+        persistAddressesAndSyncDefault(current)
+    }
+    private suspend fun persistAddressesAndSyncDefault(list: List<SavedAddressEntry>) {
+        context.dataStore.edit { prefs ->
+            prefs[SAVED_ADDRESSES_JSON] = SavedAddressCodec.encode(list)
+            val def = list.firstOrNull { it.isDefault } ?: list.firstOrNull()
+            if (def != null) {
+                prefs[SAVED_DEFAULT_CITY] = def.city
+                prefs[SAVED_DEFAULT_PINCODE] = def.pincode
+                prefs[SAVED_DEFAULT_ADDRESS_LABEL] = def.addressLine.ifBlank { def.label }
+            } else {
+                prefs.remove(SAVED_DEFAULT_CITY)
+                prefs.remove(SAVED_DEFAULT_PINCODE)
+                prefs.remove(SAVED_DEFAULT_ADDRESS_LABEL)
+            }
+        }
+    }
+    suspend fun setSavedFlightPreferences(pref: String) {
+        context.dataStore.edit { it[SAVED_FLIGHT_PREFERENCES] = pref.trim() }
+    }
     suspend fun setActivationMode(modeKey: String) {
         val mode = ActivationMode.fromKey(modeKey)
         context.dataStore.edit {

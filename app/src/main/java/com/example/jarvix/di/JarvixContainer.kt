@@ -69,7 +69,8 @@ class JarvixContainer(appContext: Context) {
             proceduralMemoryDao = db.proceduralMemoryDao(),
             systemMemoryDataStore = SystemMemoryDataStore(appContext),
             database = db,
-            preferredContactDao = db.preferredContactDao()
+            preferredContactDao = db.preferredContactDao(),
+            priceHistoryDao = db.priceHistoryDao()
         )
     }
     val appResolver: PackageManagerAppResolver = PackageManagerAppResolver(appContext)
@@ -183,6 +184,11 @@ class JarvixContainer(appContext: Context) {
         containerScope.launch {
             memoryRepository.systemMemoryDataStore.agentOperationModeFlow.collect { modeKey ->
                 orchestrator.setOperationMode(AgentOperationMode.fromKey(modeKey))
+            }
+        }
+        containerScope.launch {
+            memoryRepository.systemMemoryDataStore.savedAddressesFlow.collect { addrs ->
+                orchestrator.setSavedAddresses(addrs)
             }
         }
     }
