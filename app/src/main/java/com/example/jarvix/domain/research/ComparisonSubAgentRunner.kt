@@ -160,6 +160,7 @@ class ComparisonSubAgentRunner(
                         appendLine("NEVER tap Buy Now, Pay, or Place Order.")
                     }
                     if (plan.domain == TaskDomain.FLIGHT_COMPARE) {
+                        appendLine("CRITICAL FLIGHT SEARCH RULE: Flight 'From' and 'To' fields are usually auto-suggest dropdowns. You MUST type the city using 'type_text' (submit=false), WAIT for the dropdown to appear in the next step, and explicitly tap the city name in the dropdown list. Do NOT type the 'To' city while the 'From' dropdown is still open. Date selection requires tapping the date field and explicitly selecting a day in the calendar grid.")
                         appendLine("For flights, include airline, departure-arrival time, duration, stops in 'variant', taxes/convenience fee in 'fees', and numeric INR final fare in 'price'.")
                     } else {
                         appendLine("For groceries/products, include pack size/weight in 'variant', delivery/handling fees in 'fees', item subtotal in 'subtotal', and numeric INR final total in 'price'.")

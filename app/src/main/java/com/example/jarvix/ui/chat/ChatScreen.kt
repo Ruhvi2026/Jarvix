@@ -125,7 +125,7 @@ fun ChatScreen(
     var retriedServerDisconnect by remember { mutableStateOf(false) }
     var voiceStatus by remember { mutableStateOf<String?>(null) }
     var isForceOffline by remember { mutableStateOf(providerManager.isForceOffline()) }
-    var selectedLocale by remember { mutableStateOf("en-IN") }
+    var selectedLocale by remember { mutableStateOf("Auto") }
     var lastHandledVoiceToken by remember { mutableIntStateOf(0) }
     var lastSpokenReplyId by remember { mutableLongStateOf(state.spokenReplyId) }
 
@@ -211,7 +211,8 @@ fun ChatScreen(
                         voiceStatus = "Speech server disconnected; retrying..."
                         delay(450L)
                         isListening = true
-                        effectiveSttManager.startListening(selectedLocale, callbackRef)
+                        val targetLocale = if (selectedLocale == "Auto") "" else selectedLocale
+                        effectiveSttManager.startListening(targetLocale, callbackRef)
                         return@launch
                     }
                     retriedServerDisconnect = false
@@ -241,7 +242,8 @@ fun ChatScreen(
             providerManager.getActiveSttProvider()?.getProviderId()?.let {
                 effectiveSttManager.setPreferredProviderId(it)
             }
-            effectiveSttManager.startListening(selectedLocale, sttCallback)
+            val targetLocale = if (selectedLocale == "Auto") "" else selectedLocale
+            effectiveSttManager.startListening(targetLocale, sttCallback)
         }
         if (isFollowUp3s) {
             followUpTimerJob = coroutineScope.launch {
@@ -325,7 +327,7 @@ fun ChatScreen(
             isSpeaking = true
             ttsManager.speak(
                 text = reply,
-                localeTag = selectedLocale,
+                localeTag = if (selectedLocale == "Auto") "" else selectedLocale,
                 onDone = {
                     coroutineScope.launch(Dispatchers.Main.immediate) {
                         isSpeaking = false
@@ -388,7 +390,7 @@ fun ChatScreen(
         }
     }
 
-    val localeOptions = remember { listOf("en-IN", "en-US", "bn-IN", "bn-BD", "hi-IN") }
+    val localeOptions = remember { listOf("Auto", "en-IN", "en-US", "bn-IN", "bn-BD", "hi-IN") }
     val chatListState = rememberLazyListState()
     LaunchedEffect(state.chatMessages.size, state.streamingResponse.length, showExecutionLogs) {
         val total = chatListState.layoutInfo.totalItemsCount

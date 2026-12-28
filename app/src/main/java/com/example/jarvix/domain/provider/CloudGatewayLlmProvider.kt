@@ -128,7 +128,10 @@ class CloudGatewayLlmProvider(
                                     val choices = json.optJSONArray("choices")
                                     if (choices != null && choices.length() > 0) {
                                         val delta = choices.getJSONObject(0).optJSONObject("delta")
-                                        val content = delta?.optString("content", "") ?: ""
+                                        val content = delta?.getNullableString("content")
+                                            ?: delta?.getNullableString("reasoning")
+                                            ?: delta?.getNullableString("reasoning_content")
+                                            ?: ""
                                         if (content.isNotEmpty()) {
                                             totalChars += content.length
                                             if (totalChars > MAX_STREAM_CHARS) {
@@ -290,6 +293,12 @@ class CloudGatewayLlmProvider(
             }
         }
 
+        private fun JSONObject.getNullableString(key: String): String? {
+            if (this.isNull(key)) return null
+            val str = this.optString(key, "")
+            return if (str.equals("null", ignoreCase = true) || str.isBlank()) null else str
+        }
+
         private fun extractNonStreamingContent(responseStr: String): String {
             return try {
                 val json = JSONObject(responseStr)
@@ -297,8 +306,11 @@ class CloudGatewayLlmProvider(
                 if (choices != null && choices.length() > 0) {
                     val choice0 = choices.optJSONObject(0)
                     val message = choice0?.optJSONObject("message")
-                    message?.optString("content")?.takeIf { it.isNotBlank() }
-                        ?: choice0?.optString("text").orEmpty()
+                    val content = message?.getNullableString("content")
+                        ?: message?.getNullableString("reasoning")
+                        ?: message?.getNullableString("reasoning_content")
+                        ?: choice0?.getNullableString("text")
+                    content.orEmpty()
                 } else {
                     ""
                 }

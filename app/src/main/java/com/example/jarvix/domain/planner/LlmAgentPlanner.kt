@@ -416,7 +416,7 @@ object LlmAgentPlanner {
         Available actions:
         - Tap node from tree: {"action":"tap_node","node_id":14,"reason":"short reason"}
         - Tap normalized coordinate (0..1000 scale, only if node_id unavailable): {"action":"tap_xy","x":500,"y":300,"reason":"short reason"}
-        - Type into input node: {"action":"type_text","node_id":5,"text":"hello","submit":true,"reason":"short reason"}
+        - Type into input node: {"action":"type_text","node_id":5,"text":"hello","submit":true,"reason":"short reason"} (NOTE: For flight/hotel/map search, use submit:false and explicitly tap the auto-suggest dropdown in the next step).
         - Scroll screen: {"action":"scroll","direction":"down|up","reason":"short reason"}
         - Navigate system: {"action":"navigate","target":"back|home|recents","reason":"short reason"}
         - Launch app: {"action":"open_app","app":"chrome","reason":"short reason"}

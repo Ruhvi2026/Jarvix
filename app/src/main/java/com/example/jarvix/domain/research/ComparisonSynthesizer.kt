@@ -193,10 +193,19 @@ object ComparisonSynthesizer {
         } else {
             raw.trim()
         }
+
+        // If the LLM generates a valid markdown table but skips the surrounding text,
+        // or just generates the markdown without the explicit markers, fall back to our deterministic markdown.
+        val finalMarkdown = if (reportBody.contains("|") && reportBody.contains("-")) {
+            reportBody.ifBlank { bestPick }
+        } else {
+            buildDeterministicFallbackReport(plan, cellResults).markdownSummary
+        }
+
         return ComparisonReport(
             goal = plan.goal,
             domain = plan.domain,
-            markdownSummary = reportBody.ifBlank { bestPick },
+            markdownSummary = finalMarkdown,
             spokenSummary = spoken,
             bestOverallRecommendation = bestPick,
             cellResults = cellResults,
@@ -217,7 +226,7 @@ object ComparisonSynthesizer {
         }
 
         val md = buildString {
-            appendLine("### Comparison: ${plan.goal}")
+            appendLine("### Comparison Results")
             appendLine()
             appendLine("> ${ComparisonReport.DEFAULT_BASE_PRICE_DISCLAIMER}")
             appendLine()
