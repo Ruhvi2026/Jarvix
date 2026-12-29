@@ -8,8 +8,13 @@ import com.example.jarvix.domain.agent.AgentPauseReason
 import com.example.jarvix.domain.agent.AgentStepUpdate
 import com.example.jarvix.domain.agent.PauseResolution
 import com.example.jarvix.domain.agent.PhoneUseAgentLoop
+import com.example.jarvix.domain.execution.GuardedActionDispatcher
+import com.example.jarvix.domain.execution.GuardedDispatchOutcome
+import com.example.jarvix.domain.guardrails.ActionSafetyGate
 import com.example.jarvix.domain.guardrails.HardGuardrailEngine
+import com.example.jarvix.domain.guardrails.SafetyContext
 import com.example.jarvix.domain.model.ExecutionState
+import com.example.jarvix.domain.model.UIAction
 import com.example.jarvix.domain.overlay.NoOpOverlayController
 import com.example.jarvix.domain.overlay.OverlayController
 import com.example.jarvix.domain.provider.LlmProvider
@@ -41,8 +46,11 @@ class ComparisonSubAgentRunner(
     private val overlayController: OverlayController = NoOpOverlayController,
     private val perCellMaxSteps: Int = DEFAULT_STEPS_PER_CELL,
     private val liveForegroundPackageProvider: () -> String? = { null },
-    private val macroCache: AppUiMacroCache? = null
+    private val macroCache: AppUiMacroCache? = null,
+    private val actionSafetyGate: ActionSafetyGate = ActionSafetyGate(guardrailEngine)
 ) {
+    private val guardedDispatcher = GuardedActionDispatcher(actionSafetyGate)
+
     @Volatile
     private var activeCellLoop: PhoneUseAgentLoop? = null
 
@@ -122,7 +130,14 @@ class ComparisonSubAgentRunner(
                 var usedMacro = false
                 if (!cachedPkg.isNullOrBlank() && macroCache != null) {
                     val macro = macroCache.getMacro(cachedPkg)
-                    if (macro != null && macroCache.tryExecuteCachedSearch(controller, macro, cell.query)) {
+                    if (macro != null && macroCache.tryExecuteCachedSearch(
+                            controller = controller,
+                            macro = macro,
+                            query = cell.query,
+                            safetyGate = actionSafetyGate,
+                            liveForegroundPackageProvider = liveForegroundPackageProvider
+                        )
+                    ) {
                         usedMacro = true
                         delay(700L)
                     }
@@ -277,13 +292,32 @@ class ComparisonSubAgentRunner(
     private suspend fun launchPlatform(cell: ComparisonCell, controller: DeviceController): Boolean {
         val pkg = cell.resolvedPackage
         if (!pkg.isNullOrBlank()) {
-            val appRes = controller.launchTarget(pkg)
-            if (appRes.status == ExecutionState.COMPLETED) return true
+            val appOutcome = guardedDispatcher.dispatch(
+                controller = controller,
+                action = UIAction.LaunchTarget(pkg),
+                context = SafetyContext(foregroundPackage = liveForegroundPackageProvider())
+            )
+            if (appOutcome is GuardedDispatchOutcome.Executed &&
+                appOutcome.result.status == ExecutionState.COMPLETED
+            ) {
+                return true
+            }
         }
         val url = cell.fallbackSearchUrl
         if (!url.isNullOrBlank()) {
-            val webRes = controller.openWebUrl(url)
-            if (webRes.status == ExecutionState.COMPLETED) return true
+            val webOutcome = guardedDispatcher.dispatch(
+                controller = controller,
+                action = UIAction.OpenWebUrl(url),
+                context = SafetyContext(
+                    foregroundPackage = liveForegroundPackageProvider(),
+                    browserUrlCandidate = url
+                )
+            )
+            if (webOutcome is GuardedDispatchOutcome.Executed &&
+                webOutcome.result.status == ExecutionState.COMPLETED
+            ) {
+                return true
+            }
         }
         return false
     }

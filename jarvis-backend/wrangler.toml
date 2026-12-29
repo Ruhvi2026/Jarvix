@@ -1,0 +1,45 @@
+name = "jarvis-api-gateway"
+main = "src/index.ts"
+compatibility_date = "2026-04-01"
+
+[vars]
+ENVIRONMENT = "development"
+AI_PROVIDER_MODE = "mock"
+NVIDIA_API_BASE_URL = "https://integrate.api.nvidia.com/v1"
+NVIDIA_MODEL = "meta/llama-3.1-8b-instruct"
+GLOBAL_AI_ENABLED = "true"
+MAX_REQUEST_BODY_BYTES = "2097152"
+MAX_OUTPUT_TOKENS_CEILING = "1024"
+DAILY_USER_REQUEST_LIMIT = "100"
+GLOBAL_DAILY_REQUEST_LIMIT = "5000"
+
+[env.development]
+name = "jarvis-api-gateway-dev"
+[env.development.vars]
+ENVIRONMENT = "development"
+AI_PROVIDER_MODE = "mock"
+GLOBAL_AI_ENABLED = "true"
+MAX_REQUEST_BODY_BYTES = "2097152"
+MAX_OUTPUT_TOKENS_CEILING = "1024"
+DAILY_USER_REQUEST_LIMIT = "100"
+GLOBAL_DAILY_REQUEST_LIMIT = "5000"
+
+[env.production]
+name = "jarvis-api-gateway-prod"
+[env.production.vars]
+ENVIRONMENT = "production"
+AI_PROVIDER_MODE = "nvidia"
+NVIDIA_API_BASE_URL = "https://integrate.api.nvidia.com/v1"
+NVIDIA_MODEL = "meta/llama-3.1-8b-instruct"
+GLOBAL_AI_ENABLED = "true"
+MAX_REQUEST_BODY_BYTES = "2097152"
+MAX_OUTPUT_TOKENS_CEILING = "1024"
+DAILY_USER_REQUEST_LIMIT = "100"
+GLOBAL_DAILY_REQUEST_LIMIT = "5000"
+
+# Secrets (NEVER put raw keys here — set via `npx wrangler secret put <NAME>`):
+# - SUPABASE_URL
+# - SUPABASE_JWKS_URL
+# - SUPABASE_SECRET_KEY
+# - NVIDIA_API_KEY
+# - ADMIN_API_TOKEN (optional emergency kill-switch fallback)

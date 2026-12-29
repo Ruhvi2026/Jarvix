@@ -1,0 +1,16 @@
+# Jarvis R8 / ProGuard keep rules
+
+# Accessibility Service entry point
+-keep class com.example.jarvix.accessibility.JarvixAccessibilityService { <init>(); }
+
+# Shizuku reflection target (used by ShizukuDeviceAdapter#execArgs)
+-keepclassmembers class rikka.shizuku.Shizuku {
+    private static rikka.shizuku.ShizukuRemoteProcess newProcess(java.lang.String[], java.lang.String[], java.lang.String);
+}
+-keep class rikka.shizuku.ShizukuProvider { <init>(); }
+-dontwarn rikka.shizuku.**
+
+# Room entities and database
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep @androidx.room.Entity class *
+-dontwarn androidx.room.paging.**

@@ -2,6 +2,7 @@ package com.example.jarvix.device.wake
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +13,12 @@ import com.example.jarvix.device.audio.AudioCaptureManager
 import com.example.jarvix.device.audio.AudioFrameConsumer
 import com.example.jarvix.device.audio.SileroVadDetector
 import com.example.jarvix.device.audio.VadDetector
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.io.Closeable
 
 /**
@@ -333,13 +340,23 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
     private val context: Context? = null,
     private val audioCaptureManager: AudioCaptureManager = AudioCaptureManager(context),
     private val vadDetector: VadDetector = SileroVadDetector(context),
-    private val keywordSpotter: KeywordSpotterEngine? = null,
+    private val keywordSpotter: KeywordSpotterEngine? = context?.let { OpenWakeWordSpotter(it).takeIf { s -> s.isReady() } },
     private val sttFallbackEngine: WakeWordEngine? = context?.let { AndroidKeywordWakeWordEngine(it) },
     private val cooldownMs: Long = 2000L,
     private val silenceThresholdFrames: Int = 25, // 25 frames * 32ms = 800ms
     private val maxCaptureMs: Long = 6000L,
     private val speechOnsetFramesRequired: Int = 3,
-    private val sttWindowTimeoutMs: Long = 4500L
+    private val sttWindowTimeoutMs: Long = 4500L,
+    private val isMediaActiveProvider: () -> Boolean = {
+        try {
+            (context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.isMusicActive == true
+        } catch (_: Throwable) {
+            false
+        }
+    },
+    private val voiceMatchProfileStore: VoiceMatchProfileStore? = context?.let { VoiceMatchProfileStore(it) },
+    private val voiceMatchThreshold: Float = VoiceMatchMatcher.DEFAULT_SIMILARITY_THRESHOLD,
+    private val verifyDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : WakeWordEngine, AudioFrameConsumer {
 
     private val mainHandler = try {
@@ -349,6 +366,12 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
     }
 
     @Volatile
+    private var voiceMatchEnabledSnapshot: Boolean = false
+    @Volatile
+    private var voiceMatchEmbeddingSnapshot: FloatArray? = null
+    private var engineScope: CoroutineScope? = null
+
+    @Volatile
     private var isRunningState = false
     @Volatile
     private var isPausedState = false
@@ -356,6 +379,8 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
     private var isCapturingState = false
     @Volatile
     private var isSttWindowActiveState = false
+    @Volatile
+    private var isVerifyingVoiceMatch = false
 
     val isRunning: Boolean get() = isRunningState
     val isPaused: Boolean get() = isPausedState
@@ -369,6 +394,56 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
     private var captureStartMs = 0L
     private var consecutiveSilenceFrames = 0
     private var consecutiveSpeechOnsetFrames = 0
+
+    internal fun setVoiceMatchSnapshotForTest(enabled: Boolean, embedding: FloatArray?) {
+        voiceMatchEnabledSnapshot = enabled
+        voiceMatchEmbeddingSnapshot = embedding
+    }
+
+    private fun startVoiceMatchSnapshotCollector() {
+        val store = voiceMatchProfileStore ?: return
+        engineScope?.cancel()
+        val scope = CoroutineScope(SupervisorJob() + verifyDispatcher)
+        engineScope = scope
+        scope.launch {
+            store.isEnabledFlow.collect { enabled ->
+                voiceMatchEnabledSnapshot = enabled
+            }
+        }
+        scope.launch {
+            store.embeddingFlow.collect { emb ->
+                voiceMatchEmbeddingSnapshot = emb
+            }
+        }
+    }
+
+    private fun verifyVoiceMatchAndTrigger(preRollPcm: ShortArray, enrolled: FloatArray) {
+        val scope = engineScope ?: CoroutineScope(SupervisorJob() + verifyDispatcher).also { engineScope = it }
+        scope.launch {
+            val matched = try {
+                val candidate = VoiceMatchMatcher.extractEmbedding(preRollPcm)
+                VoiceMatchMatcher.cosineSimilarity(enrolled, candidate) >= voiceMatchThreshold
+            } catch (_: Throwable) {
+                true
+            }
+            var chimeCb: (() -> Unit)? = null
+            synchronized(this@VadGatedWakeWordEngine) {
+                isVerifyingVoiceMatch = false
+                if (!isRunningState || isPausedState) return@synchronized
+                if (matched) {
+                    val now = System.currentTimeMillis()
+                    lastTriggerMs = now
+                    isCapturingState = true
+                    captureStartMs = now
+                    consecutiveSilenceFrames = 0
+                    chimeCb = onWakeChimeCallback
+                } else {
+                    keywordSpotter?.reset()
+                }
+            }
+            chimeCb?.invoke()
+        }
+    }
 
     private val sttWindowTimeoutRunnable = Runnable {
         finishSttWindowWithoutWake()
@@ -391,6 +466,7 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
         isRunningState = true
         isPausedState = false
         resetInternalState()
+        startVoiceMatchSnapshotCollector()
 
         if (audioCaptureManager.hasRecordAudioPermission()) {
             audioCaptureManager.registerFrameConsumer(this)
@@ -441,9 +517,12 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
         isPausedState = false
         isCapturingState = false
         isSttWindowActiveState = false
+        isVerifyingVoiceMatch = false
         consecutiveSilenceFrames = 0
         consecutiveSpeechOnsetFrames = 0
         mainHandler?.removeCallbacks(sttWindowTimeoutRunnable)
+        engineScope?.cancel()
+        engineScope = null
         audioCaptureManager.unregisterFrameConsumer(this)
         audioCaptureManager.stop()
         keywordSpotter?.reset()
@@ -540,7 +619,18 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
         }
 
         if (keywordSpotter != null) {
+            if (isVerifyingVoiceMatch) return
             if (keywordSpotter.feedPcmFrame(pcmFrame)) {
+                val vmEnabled = voiceMatchEnabledSnapshot
+                val enrolled = voiceMatchEmbeddingSnapshot
+                if (vmEnabled && enrolled != null) {
+                    val preRollPcm = audioCaptureManager.ringBuffer.snapshotLastSamples(VOICE_MATCH_WINDOW_SAMPLES)
+                    if (preRollPcm.isNotEmpty()) {
+                        isVerifyingVoiceMatch = true
+                        verifyVoiceMatchAndTrigger(preRollPcm, enrolled)
+                        return
+                    }
+                }
                 lastTriggerMs = now
                 isCapturingState = true
                 captureStartMs = now
@@ -548,6 +638,12 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
                 onWakeChimeCallback?.invoke()
             }
         } else if (sttFallbackEngine != null) {
+            // Never hand off to SpeechRecognizer while Facebook/YouTube/media is actively playing,
+            // preventing Android AudioFocus interruptions and false video pauses.
+            if (isMediaActiveProvider()) {
+                consecutiveSpeechOnsetFrames = 0
+                return
+            }
             // Keep mic silent on Silero/Energy VAD until consecutive speech frames occur,
             // avoiding 400ms continuous SpeechRecognizer polling beeps and battery drain.
             if (vadDetector.isSpeech(pcmFrame) >= 0.5f) {
@@ -573,6 +669,7 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
     private fun resetInternalState() {
         isCapturingState = false
         isSttWindowActiveState = false
+        isVerifyingVoiceMatch = false
         consecutiveSilenceFrames = 0
         consecutiveSpeechOnsetFrames = 0
         lastTriggerMs = 0L
@@ -580,6 +677,10 @@ class VadGatedWakeWordEngine @JvmOverloads constructor(
         mainHandler?.removeCallbacks(sttWindowTimeoutRunnable)
         keywordSpotter?.reset()
         vadDetector.resetState()
+    }
+
+    companion object {
+        private const val VOICE_MATCH_WINDOW_SAMPLES = 24_000
     }
 }
 

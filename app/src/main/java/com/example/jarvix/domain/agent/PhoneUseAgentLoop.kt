@@ -3,8 +3,13 @@ package com.example.jarvix.domain.agent
 import com.example.jarvix.device.app.AppResolver
 import com.example.jarvix.device.capture.ScreenCaptureCoordinator
 import com.example.jarvix.domain.DeviceController
+import com.example.jarvix.domain.execution.GuardedActionDispatcher
+import com.example.jarvix.domain.execution.GuardedDispatchOutcome
+import com.example.jarvix.domain.guardrails.ActionSafetyGate
 import com.example.jarvix.domain.guardrails.GuardrailVerdict
 import com.example.jarvix.domain.guardrails.HardGuardrailEngine
+import com.example.jarvix.domain.guardrails.SafetyContext
+import com.example.jarvix.domain.guardrails.SafetyGateDecision
 import com.example.jarvix.domain.model.ErrorCode
 import com.example.jarvix.domain.model.ExecutionState
 import com.example.jarvix.domain.model.ScreenObservation
@@ -53,8 +58,11 @@ class PhoneUseAgentLoop(
     private val captureCoordinator: ScreenCaptureCoordinator = ScreenCaptureCoordinator(),
     private val overlayController: OverlayController = NoOpOverlayController,
     private val maxSteps: Int = DEFAULT_MAX_STEPS,
-    private val liveForegroundPackageProvider: () -> String? = { null }
+    private val liveForegroundPackageProvider: () -> String? = { null },
+    private val safetyGate: ActionSafetyGate = ActionSafetyGate(guardrailEngine)
 ) {
+    private val guardedDispatcher = GuardedActionDispatcher(safetyGate)
+
     @Volatile
     private var activePauseDeferred: CompletableDeferred<PauseResolution>? = null
 
@@ -158,6 +166,23 @@ class PhoneUseAgentLoop(
                 var attachedImage: LlmImage? = null
                 var captureSkipReason: String? = null
                 if (shouldAttachImage) {
+                    val livePkgBeforeCapture = liveForegroundPackageProvider()
+                    if (safetyGate.isPackageBlocked(livePkgBeforeCapture)) {
+                        val res = awaitUserPause(
+                            state = ExecutionState.HARD_PAUSED,
+                            reason = AgentPauseReason.BANKING_BLOCKED,
+                            title = "Protected Screen — Paused",
+                            message = "Protected banking, UPI, or security app ($livePkgBeforeCapture) entered foreground. Capture skipped.",
+                            primaryLabel = "Resume",
+                            step = step,
+                            mode = mode,
+                            onUpdate = onUpdate
+                        )
+                        if (res == PauseResolution.CANCEL) {
+                            return AgentRunResult(ExecutionState.CANCELLED, "Stopped on protected screen.", AgentPauseReason.BANKING_BLOCKED)
+                        }
+                        continue
+                    }
                     when (val cap = captureCoordinator.captureForLlm(controller)) {
                         is ScreenCaptureCoordinator.ImageAttachmentResult.Ready -> {
                             attachedImage = cap.image
@@ -333,66 +358,88 @@ class PhoneUseAgentLoop(
                             continue
                         }
 
-                        val actionVerdict = if (decision.requiresConfirmation) {
-                            GuardrailVerdict.RequireConfirmation(decision.reason, com.example.jarvix.domain.autonomy.RiskLevel.HIGH)
-                        } else {
-                            guardrailEngine.evaluateAction(
-                                action = action,
-                                targetElement = decision.targetElement,
+                        // Handle ask_confirmation cleanly without dispatching a failing RequestScreenshot action
+                        if (action is UIAction.RequestScreenshot && decision.requiresConfirmation) {
+                            val res = awaitUserPause(
+                                state = ExecutionState.WAITING_APPROVAL,
+                                reason = AgentPauseReason.HIGH_RISK_CONFIRM,
+                                title = "Approval Required",
+                                message = decision.reason,
+                                primaryLabel = "Approve",
+                                step = step,
+                                mode = mode,
+                                onUpdate = onUpdate
+                            )
+                            if (res == PauseResolution.CANCEL) {
+                                return AgentRunResult(ExecutionState.CANCELLED, "Action cancelled by user.", AgentPauseReason.HIGH_RISK_CONFIRM)
+                            }
+                            history.add("Step $step: User confirmed '${decision.reason}'")
+                            continue
+                        }
+
+                        val safetyDecision = safetyGate.evaluateAction(
+                            action = action,
+                            targetElement = decision.targetElement,
+                            context = SafetyContext(
+                                foregroundPackage = liveForegroundPackageProvider() ?: obs.packageName,
+                                observation = obs,
+                                browserUrlCandidate = pruned.browserUrlCandidate,
+                                operationMode = mode,
                                 strictConfirmation = strictConfirmation,
                                 allowPrePaymentReview = allowPrePaymentReview,
                                 blockManualCoupons = blockManualCoupons
                             )
-                        }
+                        )
 
-                        when (actionVerdict) {
-                            is GuardrailVerdict.DenyStep -> {
-                                history.add("Step $step blocked: ${actionVerdict.reason}")
+                        var userConfirmedAction = false
+                        when (safetyDecision) {
+                            is SafetyGateDecision.DenyAction -> {
+                                history.add("Step $step blocked: ${safetyDecision.reason}")
                                 continue
                             }
-                            is GuardrailVerdict.HardPause -> {
+                            is SafetyGateDecision.StopTask -> {
                                 val res = awaitUserPause(
                                     state = ExecutionState.HARD_PAUSED,
-                                    reason = actionVerdict.reason,
-                                    title = if (actionVerdict.reason == AgentPauseReason.PAYMENT_CONFIRM) "Payment Blocked" else "Action Blocked",
-                                    message = actionVerdict.message,
+                                    reason = safetyDecision.reason,
+                                    title = if (safetyDecision.reason == AgentPauseReason.PAYMENT_CONFIRM) "Payment Blocked" else "Action Blocked",
+                                    message = safetyDecision.message,
                                     primaryLabel = "Resume After Manual Action",
                                     step = step,
                                     mode = mode,
                                     onUpdate = onUpdate
                                 )
                                 if (res == PauseResolution.CANCEL) {
-                                    return AgentRunResult(ExecutionState.CANCELLED, actionVerdict.message, actionVerdict.reason)
+                                    return AgentRunResult(ExecutionState.CANCELLED, safetyDecision.message, safetyDecision.reason)
                                 }
-                                history.add("Step $step paused for ${actionVerdict.reason}")
+                                history.add("Step $step paused for ${safetyDecision.reason}")
                                 continue
                             }
-                            is GuardrailVerdict.HandoverUser -> {
+                            is SafetyGateDecision.HandoverToUser -> {
                                 val res = awaitUserPause(
                                     state = ExecutionState.HANDOVER_USER,
                                     reason = AgentPauseReason.CAPTCHA_HANDOVER,
                                     title = "Manual Action Required",
-                                    message = actionVerdict.message,
+                                    message = safetyDecision.message,
                                     primaryLabel = "Continue",
                                     step = step,
                                     mode = mode,
                                     onUpdate = onUpdate
                                 )
                                 if (res == PauseResolution.CANCEL) {
-                                    return AgentRunResult(ExecutionState.CANCELLED, actionVerdict.message, AgentPauseReason.CAPTCHA_HANDOVER)
+                                    return AgentRunResult(ExecutionState.CANCELLED, safetyDecision.message, AgentPauseReason.CAPTCHA_HANDOVER)
                                 }
                                 if (res == PauseResolution.SKIP_CELL) {
                                     return AgentRunResult(ExecutionState.PARTIAL, "Skipped app during handover.", AgentPauseReason.CAPTCHA_HANDOVER)
                                 }
-                                history.add("Step $step completed manual handover (${actionVerdict.reasonType})")
+                                history.add("Step $step completed manual handover (${safetyDecision.reasonType})")
                                 continue
                             }
-                            is GuardrailVerdict.RequireConfirmation -> {
+                            is SafetyGateDecision.RequireUserConfirmation -> {
                                 val res = awaitUserPause(
                                     state = ExecutionState.WAITING_APPROVAL,
                                     reason = AgentPauseReason.HIGH_RISK_CONFIRM,
                                     title = "Approval Required",
-                                    message = "${actionVerdict.reason}\nAction: ${decision.reason}",
+                                    message = "${safetyDecision.reason}\nAction: ${decision.reason}",
                                     primaryLabel = "Approve",
                                     step = step,
                                     mode = mode,
@@ -401,8 +448,9 @@ class PhoneUseAgentLoop(
                                 if (res == PauseResolution.CANCEL) {
                                     return AgentRunResult(ExecutionState.CANCELLED, "Action cancelled by user.", AgentPauseReason.HIGH_RISK_CONFIRM)
                                 }
+                                userConfirmedAction = true
                             }
-                            GuardrailVerdict.Allow -> Unit
+                            SafetyGateDecision.Allow -> Unit
                         }
 
                         // Mode-specific handling: Guide & Dry-Run never auto-tap!
@@ -428,28 +476,11 @@ class PhoneUseAgentLoop(
                                 history.add("Step $step guided: ${decision.reason}")
                                 continue
                             }
+                            userConfirmedAction = true
                         }
 
-                        // Re-check live foreground package right before dispatching any OS action
-                        val livePkg = liveForegroundPackageProvider()
-                        if (guardrailEngine.isPackageBlocked(livePkg)) {
-                            val res = awaitUserPause(
-                                state = ExecutionState.HARD_PAUSED,
-                                reason = AgentPauseReason.BANKING_BLOCKED,
-                                title = "Protected Screen — Paused",
-                                message = "Protected banking, UPI, or security app ($livePkg) entered foreground. Agent paused.",
-                                primaryLabel = "Resume",
-                                step = step,
-                                mode = mode,
-                                onUpdate = onUpdate
-                            )
-                            if (res == PauseResolution.CANCEL) {
-                                return AgentRunResult(ExecutionState.CANCELLED, "Stopped on protected screen.", AgentPauseReason.BANKING_BLOCKED)
-                            }
-                            continue
-                        }
-
-                        // Drive Mode (or approved Dry-Run step): execute action
+                        // Re-evaluate ActionSafetyGate via GuardedActionDispatcher right before final dispatch
+                        val livePkg = liveForegroundPackageProvider() ?: obs.packageName
                         onUpdate(
                             AgentStepUpdate(
                                 state = ExecutionState.RUNNING,
@@ -461,7 +492,83 @@ class PhoneUseAgentLoop(
                         )
                         overlayController.showFloatingPill("Step $step: ${decision.reason.take(28)}", mode, isPaused = false)
 
-                        val execResult = controller.executeAction(action)
+                        val dispatchOutcome = guardedDispatcher.dispatch(
+                            controller = controller,
+                            action = action,
+                            targetElement = decision.targetElement,
+                            context = SafetyContext(
+                                foregroundPackage = livePkg,
+                                observation = obs,
+                                browserUrlCandidate = pruned.browserUrlCandidate,
+                                operationMode = mode,
+                                strictConfirmation = strictConfirmation,
+                                allowPrePaymentReview = allowPrePaymentReview,
+                                blockManualCoupons = blockManualCoupons,
+                                userConfirmedThisAction = userConfirmedAction
+                            )
+                        )
+                        val execResult = when (dispatchOutcome) {
+                            is GuardedDispatchOutcome.Executed -> dispatchOutcome.result
+                            is GuardedDispatchOutcome.Blocked -> {
+                                when (val blocked = dispatchOutcome.decision) {
+                                    is SafetyGateDecision.StopTask -> {
+                                        val res = awaitUserPause(
+                                            state = ExecutionState.HARD_PAUSED,
+                                            reason = blocked.reason,
+                                            title = if (blocked.reason == AgentPauseReason.PAYMENT_CONFIRM) "Payment Blocked" else "Protected Screen — Paused",
+                                            message = blocked.message,
+                                            primaryLabel = "Resume",
+                                            step = step,
+                                            mode = mode,
+                                            onUpdate = onUpdate
+                                        )
+                                        if (res == PauseResolution.CANCEL) {
+                                            return AgentRunResult(ExecutionState.CANCELLED, blocked.message, blocked.reason)
+                                        }
+                                        history.add("Step $step paused for ${blocked.reason}")
+                                        continue
+                                    }
+                                    is SafetyGateDecision.HandoverToUser -> {
+                                        val res = awaitUserPause(
+                                            state = ExecutionState.HANDOVER_USER,
+                                            reason = AgentPauseReason.CAPTCHA_HANDOVER,
+                                            title = "Manual Action Required",
+                                            message = blocked.message,
+                                            primaryLabel = "Continue",
+                                            step = step,
+                                            mode = mode,
+                                            onUpdate = onUpdate
+                                        )
+                                        if (res == PauseResolution.CANCEL) {
+                                            return AgentRunResult(ExecutionState.CANCELLED, blocked.message, AgentPauseReason.CAPTCHA_HANDOVER)
+                                        }
+                                        history.add("Step $step handover (${blocked.reasonType})")
+                                        continue
+                                    }
+                                    is SafetyGateDecision.DenyAction -> {
+                                        history.add("Step $step blocked: ${blocked.reason}")
+                                        continue
+                                    }
+                                    is SafetyGateDecision.RequireUserConfirmation -> {
+                                        val res = awaitUserPause(
+                                            state = ExecutionState.WAITING_APPROVAL,
+                                            reason = AgentPauseReason.HIGH_RISK_CONFIRM,
+                                            title = "Approval Required",
+                                            message = "${blocked.reason}\nAction: ${decision.reason}",
+                                            primaryLabel = "Approve",
+                                            step = step,
+                                            mode = mode,
+                                            onUpdate = onUpdate
+                                        )
+                                        if (res == PauseResolution.CANCEL) {
+                                            return AgentRunResult(ExecutionState.CANCELLED, "Action cancelled by user.", AgentPauseReason.HIGH_RISK_CONFIRM)
+                                        }
+                                        continue
+                                    }
+                                    SafetyGateDecision.Allow -> guardedDispatcher.blockedActionResult(blocked)
+                                }
+                            }
+                        }
                         if (execResult.status != ExecutionState.COMPLETED) {
                             consecutiveNoChangeCount++
                             forceScreenshotNext = true

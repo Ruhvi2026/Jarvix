@@ -479,5 +479,19 @@ class WhisperSttProviderTest {
         // Dynamically change to blank endpoint URL -> unavailable
         defaultProvider.endpointUrl = "   "
         assertFalse(defaultProvider.isAvailable())
+
+        // Non-HTTPS non-loopback endpoint URL -> unavailable & rejected on startListening
+        defaultProvider.endpointUrl = "http://remote.example.com/v1/audio/transcriptions"
+        defaultProvider.apiKey = "sk-key"
+        assertFalse(defaultProvider.isAvailable())
+
+        var configError: SttError? = null
+        defaultProvider.startListening("en-US", object : SttCallback {
+            override fun onError(error: SttError) {
+                configError = error
+            }
+        })
+        assertNotNull(configError)
+        assertEquals(SttError.CODE_CONFIGURATION_ERROR, configError?.code)
     }
 }

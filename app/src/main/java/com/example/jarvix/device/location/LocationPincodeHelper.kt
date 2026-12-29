@@ -10,6 +10,7 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.example.jarvix.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -35,7 +36,11 @@ object LocationPincodeHelper {
 
     fun hasLocationPermission(context: Context): Boolean {
         val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val fine = if (BuildConfig.IS_POWER_EDITION) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        } else {
+            false
+        }
         return coarse || fine
     }
 
@@ -48,7 +53,12 @@ object LocationPincodeHelper {
             ?: return LocationDetectResult.Unavailable("Location service unavailable.")
 
         var bestLocation: Location? = withContext(Dispatchers.IO) {
-            listOf(LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER, LocationManager.GPS_PROVIDER)
+            val providers = if (BuildConfig.IS_POWER_EDITION) {
+                listOf(LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER, LocationManager.GPS_PROVIDER)
+            } else {
+                listOf(LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+            }
+            providers
                 .mapNotNull { provider ->
                     try {
                         lm.getLastKnownLocation(provider)
@@ -65,7 +75,7 @@ object LocationPincodeHelper {
                     try {
                         val provider = when {
                             lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-                            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                            BuildConfig.IS_POWER_EDITION && lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
                             else -> LocationManager.PASSIVE_PROVIDER
                         }
                         lm.getCurrentLocation(

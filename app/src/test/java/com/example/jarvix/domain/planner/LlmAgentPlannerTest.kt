@@ -189,4 +189,34 @@ class LlmAgentPlannerTest {
         assertEquals(4520.0, rf.priceInr!!, 0.01)
         assertTrue(rf.doneSubtask)
     }
+
+    @Test
+    fun routeWithLlm_standardEdition_gatesPowerToolsAndFallsBackToWebSearch() = kotlinx.coroutines.test.runTest {
+        val compareProvider = object : com.example.jarvix.domain.provider.LlmProvider {
+            override fun getProviderId() = "test"
+            override fun getProviderName() = "Test"
+            override suspend fun isAvailable() = true
+            override suspend fun generateResponse(
+                prompt: String,
+                options: com.example.jarvix.domain.provider.LlmOptions
+            ): String = """{"tool":"research_compare_agent","goal":"Compare milk prices on Blinkit and Zepto"}"""
+
+            override suspend fun generateResponseStream(
+                prompt: String,
+                options: com.example.jarvix.domain.provider.LlmOptions
+            ) = kotlinx.coroutines.flow.flowOf(
+                com.example.jarvix.domain.provider.LlmChunk(generateResponse(prompt, options), true)
+            )
+        }
+
+        val decision = LlmAgentPlanner.routeWithLlm(
+            userTask = "Compare milk prices on Blinkit and Zepto",
+            llmProvider = compareProvider,
+            supportsPhoneAutomation = false
+        )
+        assertTrue(decision is LlmRouteDecision.ExecutePlan)
+        val steps = (decision as LlmRouteDecision.ExecutePlan).plan.steps
+        assertEquals(1, steps.size)
+        assertTrue(steps[0].action is UIAction.InAppWebSearch)
+    }
 }

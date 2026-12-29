@@ -18,10 +18,12 @@ class ExecutionRouterTest {
 
     private class FakeAdapter(
         private val observation: ScreenObservation,
-        private val actionResult: ActionResult
+        private val actionResult: ActionResult,
+        private val adapterAvailable: Boolean = true
     ) : DeviceController {
         var actionCallCount = 0
 
+        override fun isAdapterAvailable(): Boolean = adapterAvailable
         override suspend fun getDeviceInfo(): DeviceInfo = DeviceInfo("Fake", "Model", 34)
         override suspend fun observeScreen(): ScreenObservation = observation
         override suspend fun launchTarget(packageName: String): ActionResult {
@@ -53,9 +55,12 @@ class ExecutionRouterTest {
 
     @Test
     fun testGetActiveAdapter_returnsNullWhenAllAdaptersUnavailable() {
+        val emptyObs = ScreenObservation(emptyList(), 0, 0, 0f, 0)
+        val unavailableA = FakeAdapter(emptyObs, ActionResult(ExecutionState.FAILED), adapterAvailable = false)
+        val unavailableB = FakeAdapter(emptyObs, ActionResult(ExecutionState.FAILED), adapterAvailable = false)
         val router = ExecutionRouter(
-            accessibilityAdapter = com.example.jarvix.device.adapter.AccessibilityDeviceAdapter(),
-            shizukuAdapter = com.example.jarvix.device.adapter.ShizukuDeviceAdapter()
+            accessibilityAdapter = unavailableA,
+            shizukuAdapter = unavailableB
         )
         assertNull(router.getActiveAdapter())
     }

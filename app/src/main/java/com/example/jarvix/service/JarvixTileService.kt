@@ -16,7 +16,7 @@ class JarvixTileService : TileService() {
         super.onStartListening()
         qsTile?.apply {
             state = Tile.STATE_INACTIVE
-            label = "JarviX Voice"
+            label = "Jarvis Voice"
             updateTile()
         }
     }

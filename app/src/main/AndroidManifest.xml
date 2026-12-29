@@ -81,7 +81,7 @@
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-            <intent-filter android:label="Ask JarviX">
+            <intent-filter android:label="Ask Jarvis">
                 <action android:name="android.intent.action.PROCESS_TEXT" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
@@ -92,7 +92,7 @@
             android:name=".service.JarvixTileService"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
-            android:label="JarviX Voice"
+            android:label="Jarvis Voice"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

@@ -143,7 +143,7 @@ object WebSearchTool {
                 requestMethod = "GET"
                 connectTimeout = TIMEOUT_MS
                 readTimeout = TIMEOUT_MS
-                setRequestProperty("User-Agent", "JarviX-Android/1.0")
+                setRequestProperty("User-Agent", "Jarvis-Android/1.0")
                 setRequestProperty("Accept", "application/json")
             }
             val code = connection.responseCode

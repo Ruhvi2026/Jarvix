@@ -1,5 +1,6 @@
 package com.example.jarvix.domain.intent
 
+import com.example.jarvix.domain.tools.LocalWeatherHelper
 import java.util.Locale
 
 interface IntentClassifier {
@@ -40,7 +41,7 @@ class DefaultIntentClassifier : IntentClassifier {
             )
         }
 
-        if (isDeviceTaskPattern(lower) || isBengaliDeviceTaskPattern(normalized)) {
+        if (isDeviceTaskPattern(lower) || isBengaliDeviceTaskPattern(normalized) || LocalWeatherHelper.isLocalWeatherQuery(lower)) {
             return UserIntent.DeviceTask(originalText = trimmed, actionHint = normalized)
         }
 
@@ -172,7 +173,7 @@ class DefaultIntentClassifier : IntentClassifier {
             input.contains("how are you") || input.contains("কেমন আছো") ->
                 "I'm doing well, thank you! Ready to assist you."
             input.contains("who are you") || input.contains("what is your name") || input.contains("তুমি কে") ->
-                "I am Jarvix, your hands-free AI assistant."
+                "I am Jarvis, your hands-free AI assistant."
             input.contains("what can you do") || input.contains("কী কী করতে পারো") ->
                 "I can call contacts, send SMS/WhatsApp, take screenshots, toggle flashlight & volume, set alarms/timers, open & automate apps (YouTube/Camera/ChatGPT/Chrome), search the web & discuss topics, and read your screen."
             input.contains("সাহায্য করো") ->

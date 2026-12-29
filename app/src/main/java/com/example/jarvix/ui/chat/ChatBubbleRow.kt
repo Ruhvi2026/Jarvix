@@ -42,7 +42,7 @@ internal fun ChatBubbleRow(message: ChatMessage) {
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Text(
-                    text = if (isUser) "You" else "JarviX",
+                    text = if (isUser) "You" else "Jarvis",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = if (isUser) {

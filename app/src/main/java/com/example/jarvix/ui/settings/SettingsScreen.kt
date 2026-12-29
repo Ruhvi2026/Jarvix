@@ -42,15 +42,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.jarvix.BuildConfig
-import com.example.jarvix.accessibility.JarvixAccessibilityService
 import com.example.jarvix.data.datastore.ActivationMode
 import com.example.jarvix.data.datastore.CallConfirmationMode
 import com.example.jarvix.data.datastore.DEFAULT_MUSIC_APP_AUTO
 import com.example.jarvix.data.datastore.SearchEngine
+import com.example.jarvix.data.remote.JarvisAccountInfo
+import com.example.jarvix.data.remote.JarvisApiClient
+import com.example.jarvix.data.remote.JarvisUsageInfo
 import com.example.jarvix.data.repository.MemoryRepository
-import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
-import com.example.jarvix.device.adapter.MobileRunBridgeAdapter
-import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
 import com.example.jarvix.device.location.LocationDetectResult
 import com.example.jarvix.device.location.LocationPincodeHelper
 import com.example.jarvix.device.stt.SttManager
@@ -58,16 +57,18 @@ import com.example.jarvix.device.stt.WhisperSttProvider
 import com.example.jarvix.device.wake.WakeWordEngineMode
 import com.example.jarvix.di.createDefaultProviderManager
 import com.example.jarvix.domain.agent.AgentOperationMode
-import com.example.jarvix.domain.research.SavedAddressEntry
-import com.example.jarvix.domain.autonomy.AutonomyMode
 import com.example.jarvix.domain.autonomy.AutonomyPolicy
 import com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy
+import com.example.jarvix.domain.edition.EditionCapabilities
+import com.example.jarvix.domain.edition.NoOpEditionCapabilities
 import com.example.jarvix.domain.provider.AIProviderManager
 import com.example.jarvix.domain.provider.CloudGatewayLlmProvider
-import com.example.jarvix.domain.provider.LocalOnDeviceLlmProvider
+import com.example.jarvix.domain.provider.DebugLlmBridge
+import com.example.jarvix.domain.provider.NoOpDebugLlmBridge
 import com.example.jarvix.domain.provider.ProviderHealth
 import com.example.jarvix.domain.provider.ValidationProgressState
 import com.example.jarvix.domain.provider.ValidationStep
+import com.example.jarvix.domain.research.SavedAddressEntry
 import com.example.jarvix.service.WakeWordService
 import com.example.jarvix.ui.theme.JarvixTheme
 import kotlinx.coroutines.Job
@@ -80,11 +81,12 @@ fun SettingsScreen(
     providerManager: AIProviderManager = remember { createDefaultProviderManager() },
     sttManager: SttManager? = null,
     autonomyPolicy: AutonomyPolicy = remember { DefaultAutonomyPolicy() },
-    accessibilityAdapter: AccessibilityDeviceAdapter? = null,
-    shizukuAdapter: ShizukuDeviceAdapter? = null,
-    mobileRunAdapter: MobileRunBridgeAdapter? = null,
+    editionCapabilities: EditionCapabilities = NoOpEditionCapabilities,
+    debugLlmBridge: DebugLlmBridge = NoOpDebugLlmBridge,
+    apiClient: JarvisApiClient? = null,
     memoryRepository: MemoryRepository? = null,
-    onOpenOnboarding: () -> Unit = {}
+    onOpenOnboarding: () -> Unit = {},
+    onSignedOut: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -105,12 +107,14 @@ fun SettingsScreen(
         mutableStateOf(
             providerManager.getActiveLlmProvider()?.getProviderId()
                 ?: llmProviders.firstOrNull()?.getProviderId()
-                ?: "cloud_gateway"
+                ?: "jarvis_cloud"
         )
     }
-    var autonomyMode by remember {
-        mutableStateOf(autonomyPolicy.getMode())
-    }
+
+    var accountInfo by remember { mutableStateOf<JarvisAccountInfo?>(null) }
+    var usageInfo by remember { mutableStateOf<JarvisUsageInfo?>(null) }
+    var accountLoading by remember { mutableStateOf(false) }
+    var accountError by remember { mutableStateOf<String?>(null) }
 
     var healthStatusMap by remember {
         mutableStateOf<Map<String, ProviderHealth>>(emptyMap())
@@ -118,16 +122,16 @@ fun SettingsScreen(
     var isCheckingHealth by remember { mutableStateOf(false) }
 
     var accessibilityConnected by remember {
-        mutableStateOf(accessibilityAdapter?.isServiceConnected() ?: (JarvixAccessibilityService.instance != null))
+        mutableStateOf(editionCapabilities.isAccessibilityConnected())
     }
     var overlayGranted by remember {
         mutableStateOf(Settings.canDrawOverlays(context))
     }
     var shizukuInstalledAndRunning by remember {
-        mutableStateOf(shizukuAdapter?.isShizukuInstalledAndRunning() ?: false)
+        mutableStateOf(editionCapabilities.isShizukuInstalledAndRunning())
     }
     var shizukuGranted by remember {
-        mutableStateOf(shizukuAdapter?.isShizukuAvailable() ?: false)
+        mutableStateOf(editionCapabilities.isShizukuGranted())
     }
     var memoryStatusMessage by remember { mutableStateOf<String?>(null) }
 
@@ -290,11 +294,31 @@ fun SettingsScreen(
     var showClearMemoryDialog by remember { mutableStateOf(false) }
     var showWipeAllDialog by remember { mutableStateOf(false) }
 
-    val localProvider = remember(llmProviders) {
-        llmProviders.filterIsInstance<LocalOnDeviceLlmProvider>().firstOrNull()
-    }
     var cachedModelsBytes by remember {
-        mutableStateOf(localProvider?.getCachedModelsSizeBytes() ?: 0L)
+        mutableStateOf(debugLlmBridge.getCachedModelsSizeBytes(llmProviders))
+    }
+
+    fun loadAccountAndUsage() {
+        val client = apiClient ?: return
+        accountLoading = true
+        accountError = null
+        coroutineScope.launch {
+            val accRes = client.fetchAccount()
+            val usgRes = client.fetchUsage()
+            accRes.onSuccess { accountInfo = it }
+            usgRes.onSuccess { usageInfo = it }
+            val firstFailure = accRes.exceptionOrNull() ?: usgRes.exceptionOrNull()
+            if (firstFailure != null) {
+                accountError = firstFailure.message ?: "Unable to load account details."
+            }
+            accountLoading = false
+        }
+    }
+
+    LaunchedEffect(apiClient) {
+        if (apiClient != null) {
+            loadAccountAndUsage()
+        }
     }
 
     fun syncCloudProviderLive(url: String, key: String, model: String) {
@@ -320,23 +344,20 @@ fun SettingsScreen(
     }
 
     fun syncMobileRunLive(url: String, key: String) {
-        mobileRunAdapter?.apply {
-            endpointUrl = url
-            apiKey = key
-        }
+        editionCapabilities.updateMobileRunConfig(url, key)
     }
 
     fun refreshDiagnostics() {
         isCheckingHealth = true
-        accessibilityConnected = accessibilityAdapter?.isServiceConnected() ?: (JarvixAccessibilityService.instance != null)
+        accessibilityConnected = editionCapabilities.isAccessibilityConnected()
         overlayGranted = Settings.canDrawOverlays(context)
-        shizukuInstalledAndRunning = shizukuAdapter?.isShizukuInstalledAndRunning() ?: false
-        shizukuGranted = shizukuAdapter?.isShizukuAvailable() ?: false
+        shizukuInstalledAndRunning = editionCapabilities.isShizukuInstalledAndRunning()
+        shizukuGranted = editionCapabilities.isShizukuGranted()
         hasContactsPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
         hasCallPhonePermission = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
         hasPhoneStatePermission = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         hasSmsPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
-        cachedModelsBytes = localProvider?.getCachedModelsSizeBytes() ?: 0L
+        cachedModelsBytes = debugLlmBridge.getCachedModelsSizeBytes(llmProviders)
         coroutineScope.launch {
             isForceOffline = providerManager.isForceOffline()
             healthStatusMap = providerManager.getHealthStatus()
@@ -349,18 +370,17 @@ fun SettingsScreen(
         refreshDiagnostics()
     }
 
-    DisposableEffect(shizukuAdapter) {
+    DisposableEffect(editionCapabilities) {
         val permCb: (Int, Int) -> Unit = { _, _ -> refreshDiagnostics() }
         val binderCb: (Boolean) -> Unit = { _ -> refreshDiagnostics() }
-        shizukuAdapter?.addPermissionCallback(permCb)
-        shizukuAdapter?.addBinderStateCallback(binderCb)
+        editionCapabilities.addShizukuCallbacks(permCb, binderCb)
         onDispose {
-            shizukuAdapter?.removePermissionCallback(permCb)
-            shizukuAdapter?.removeBinderStateCallback(binderCb)
+            editionCapabilities.removeShizukuCallbacks(permCb, binderCb)
         }
     }
 
     fun runLocalModelValidation(uri: Uri, persistUri: Boolean, persistWarning: String? = null) {
+        if (!BuildConfig.DEBUG || !debugLlmBridge.isDebugModelSupported) return
         validationJob?.cancel()
         val uriStr = uri.toString()
         lastValidatedUri = uriStr
@@ -373,7 +393,7 @@ fun SettingsScreen(
             if (persistUri) {
                 dataStore?.setLocalModelUri(uriStr)
             }
-            LocalOnDeviceLlmProvider.validateModelFileWithProgress(context, uri).collect { progress ->
+            debugLlmBridge.validateModelFileWithProgress(context, uri).collect { progress ->
                 validationProgressState = progress
                 localModelValidationMessage = progress.statusMessage
                 if (progress.isFinished) {
@@ -408,7 +428,7 @@ fun SettingsScreen(
     }
 
     LaunchedEffect(localModelUri) {
-        if (localModelUri.isNotBlank() && localModelUri != lastValidatedUri && !isValidatingLocalModel) {
+        if (BuildConfig.DEBUG && debugLlmBridge.isDebugModelSupported && localModelUri.isNotBlank() && localModelUri != lastValidatedUri && !isValidatingLocalModel) {
             val uri = try { Uri.parse(localModelUri) } catch (_: Exception) { null }
             if (uri != null) {
                 runLocalModelValidation(uri, persistUri = false)
@@ -467,61 +487,136 @@ fun SettingsScreen(
             }
         }
 
-        // --- SECTION 0: Offline Mode / Hybrid AI Status Banner & Force Offline Toggle ---
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isForceOffline) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
-                )
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+        // --- ACCOUNT & USAGE CARD ---
+        if (apiClient != null) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Account & Usage",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            TextButton(
+                                onClick = { loadAccountAndUsage() },
+                                enabled = !accountLoading
+                            ) {
+                                Text(if (accountLoading) "Refreshing..." else "Refresh")
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = if (isForceOffline) "Offline Mode / Hybrid AI: Forced Offline" else "Offline Mode / Hybrid AI: Online (Hybrid)",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                            text = "Account: ${accountInfo?.email ?: accountInfo?.userId ?: "Signed in"}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = if (isForceOffline)
-                                "Requests are routed strictly to LocalOnDeviceLlmProvider and AndroidNativeSttProvider / local Whisper."
-                            else
-                                "Cloud Gateway LLM & STT active with automatic seamless failover to Local On-Device models when offline.",
+                            text = "Plan: ${(accountInfo?.plan ?: usageInfo?.plan ?: "free").replaceFirstChar { it.uppercase() }} • Edition: ${(accountInfo?.edition ?: if (BuildConfig.IS_POWER_EDITION) "power" else "standard").replaceFirstChar { it.uppercase() }}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    FilterChip(
-                        selected = isForceOffline,
-                        onClick = {
-                            val nextState = !isForceOffline
-                            providerManager.setForceOffline(nextState)
-                            sttManager?.setForceOffline(nextState)
-                            isForceOffline = nextState
-                            activeSttId = providerManager.getActiveSttProvider()?.getProviderId() ?: activeSttId
-                            activeLlmId = providerManager.getActiveLlmProvider()?.getProviderId() ?: activeLlmId
-                            refreshDiagnostics()
-                        },
-                        label = { Text("Force Offline") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudOff,
-                                contentDescription = "Force Offline Toggle Chip",
-                                modifier = Modifier.size(18.dp)
+                        usageInfo?.let { usage ->
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Daily AI Request Limit: ${usage.dailyRequestLimit}" +
+                                    if (usage.resetAtIso.isNotBlank()) " (Resets: ${usage.resetAtIso})" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        accountError?.let { err ->
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    apiClient.signOut()
+                                    onSignedOut()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Sign Out")
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- SECTION 0: Offline Mode / Hybrid AI Status Banner & Force Offline Toggle (Debug only) ---
+        if (BuildConfig.DEBUG) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isForceOffline) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
                     )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isForceOffline) "Offline Mode / Hybrid AI: Forced Offline" else "Offline Mode / Hybrid AI: Online (Hybrid)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = if (isForceOffline)
+                                    "Requests are routed strictly to Local On-Device LLM and AndroidNativeSttProvider / local Whisper."
+                                else
+                                    "Cloud Gateway LLM & STT active with automatic seamless failover to Local On-Device models when offline.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(12.dp))
+
+                        FilterChip(
+                            selected = isForceOffline,
+                            onClick = {
+                                val nextState = !isForceOffline
+                                providerManager.setForceOffline(nextState)
+                                sttManager?.setForceOffline(nextState)
+                                isForceOffline = nextState
+                                activeSttId = providerManager.getActiveSttProvider()?.getProviderId() ?: activeSttId
+                                activeLlmId = providerManager.getActiveLlmProvider()?.getProviderId() ?: activeLlmId
+                                refreshDiagnostics()
+                            },
+                            label = { Text("Force Offline") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudOff,
+                                    contentDescription = "Force Offline Toggle Chip",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -734,451 +829,455 @@ fun SettingsScreen(
             }
         }
 
-        // --- SECTION 2.5: Cloud Gateway Settings ---
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Cloud Gateway Configuration",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+        // --- SECTION 2.5: Cloud Gateway Settings (Debug only) ---
+        if (BuildConfig.DEBUG) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Configure custom endpoint and API key for cloud LLM",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    OutlinedTextField(
-                        value = editingUrl,
-                        onValueChange = {
-                            hasEditedUrl = true
-                            editingUrl = it
-                            syncCloudProviderLive(it, editingKey, cloudModelName)
-                            debounceSaveJob?.cancel()
-                            debounceSaveJob = coroutineScope.launch {
-                                delay(400L)
-                                dataStore?.setCloudApiUrl(it)
-                                refreshDiagnostics()
-                            }
-                        },
-                        label = { Text("Endpoint URL") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            autoCorrectEnabled = false
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Cloud Gateway Configuration",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
                         )
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = editingKey,
-                        onValueChange = {
-                            hasEditedKey = true
-                            editingKey = it
-                            syncCloudProviderLive(editingUrl, it, cloudModelName)
-                            debounceSaveJob?.cancel()
-                            debounceSaveJob = coroutineScope.launch {
-                                delay(400L)
-                                dataStore?.setCloudApiKey(it)
-                                refreshDiagnostics()
-                            }
-                        },
-                        label = { Text("API Key (Optional for localhost)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            autoCorrectEnabled = false
-                        ),
-                        visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showApiKey = !showApiKey }) {
-                                Icon(
-                                    imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = if (showApiKey) "Hide API Key" else "Show API Key"
-                                )
-                            }
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Configure custom endpoint and API key for cloud LLM",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
 
-                    Button(
-                        onClick = {
-                            fetchingModels = true
-                            fetchModelsStatus = null
-                            coroutineScope.launch {
-                                val models = CloudGatewayLlmProvider.fetchModels(editingUrl, editingKey)
-                                availableModels = models
-                                fetchingModels = false
-                                fetchModelsStatus = if (models.isNotEmpty()) {
-                                    "Loaded ${models.size} model(s)."
-                                } else {
-                                    "No models returned (check URL or API key)."
+                        OutlinedTextField(
+                            value = editingUrl,
+                            onValueChange = {
+                                hasEditedUrl = true
+                                editingUrl = it
+                                syncCloudProviderLive(it, editingKey, cloudModelName)
+                                debounceSaveJob?.cancel()
+                                debounceSaveJob = coroutineScope.launch {
+                                    delay(400L)
+                                    dataStore?.setCloudApiUrl(it)
+                                    refreshDiagnostics()
+                                }
+                            },
+                            label = { Text("Endpoint URL") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                autoCorrectEnabled = false
+                            )
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = editingKey,
+                            onValueChange = {
+                                hasEditedKey = true
+                                editingKey = it
+                                syncCloudProviderLive(editingUrl, it, cloudModelName)
+                                debounceSaveJob?.cancel()
+                                debounceSaveJob = coroutineScope.launch {
+                                    delay(400L)
+                                    dataStore?.setCloudApiKey(it)
+                                    refreshDiagnostics()
+                                }
+                            },
+                            label = { Text("API Key (Optional for localhost)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false
+                            ),
+                            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    Icon(
+                                        imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (showApiKey) "Hide API Key" else "Show API Key"
+                                    )
                                 }
                             }
-                        },
-                        enabled = !fetchingModels,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(if (fetchingModels) "Fetching..." else "Fetch Models")
-                    }
-
-                    fetchModelsStatus?.let { status ->
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = status,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (availableModels.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                         )
-                    }
+                        Spacer(modifier = Modifier.height(12.dp))
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Box {
-                        OutlinedButton(
-                            onClick = { modelDropdownExpanded = true },
+                        Button(
+                            onClick = {
+                                fetchingModels = true
+                                fetchModelsStatus = null
+                                coroutineScope.launch {
+                                    val models = CloudGatewayLlmProvider.fetchModels(editingUrl, editingKey)
+                                    availableModels = models
+                                    fetchingModels = false
+                                    fetchModelsStatus = if (models.isNotEmpty()) {
+                                        "Loaded ${models.size} model(s)."
+                                    } else {
+                                        "No models returned (check URL or API key)."
+                                    }
+                                }
+                            },
+                            enabled = !fetchingModels,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Selected Model: $cloudModelName")
+                            Text(if (fetchingModels) "Fetching..." else "Fetch Models")
                         }
-                        DropdownMenu(
-                            expanded = modelDropdownExpanded,
-                            onDismissRequest = { modelDropdownExpanded = false }
-                        ) {
-                            val menuModels = availableModels.ifEmpty {
-                                listOf("gpt-4o-mini", "gpt-4o", "gemini-2.5-flash")
-                            }
-                            menuModels.forEach { model ->
-                                DropdownMenuItem(
-                                    text = { Text(model) },
-                                    onClick = {
-                                        syncCloudProviderLive(editingUrl, editingKey, model)
-                                        coroutineScope.launch { dataStore?.setCloudModelName(model) }
-                                        modelDropdownExpanded = false
-                                    }
-                                )
-                            }
+
+                        fetchModelsStatus?.let { status ->
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = status,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (availableModels.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
 
-                    Button(
-                        onClick = {
-                            if (isTestingResponse) return@Button
-                            coroutineScope.launch {
-                                if (cloudModelName.isBlank()) {
-                                    val errMsg = "Please select a model from the list first."
-                                    testResponseStatus = "Test Failed: $errMsg"
-                                    Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
-                                    return@launch
+                        Box {
+                            OutlinedButton(
+                                onClick = { modelDropdownExpanded = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Selected Model: $cloudModelName")
+                            }
+                            DropdownMenu(
+                                expanded = modelDropdownExpanded,
+                                onDismissRequest = { modelDropdownExpanded = false }
+                            ) {
+                                val menuModels = availableModels.ifEmpty {
+                                    listOf("gpt-4o-mini", "gpt-4o", "gemini-2.5-flash")
                                 }
-                                isTestingResponse = true
-                                testResponseStatus = "Testing response for $cloudModelName..."
-                                try {
-                                    val result = CloudGatewayLlmProvider.testResponse(editingUrl, editingKey, cloudModelName)
-                                    result.fold(
-                                        onSuccess = { responseText ->
-                                            val successMsg = "Success: Model $cloudModelName responded: $responseText"
-                                            testResponseStatus = successMsg
-                                            Toast.makeText(context, successMsg, Toast.LENGTH_LONG).show()
-                                        },
-                                        onFailure = { error ->
-                                            val failMsg = "Test Failed: ${error.message ?: "Unknown error"}"
-                                            testResponseStatus = failMsg
-                                            Toast.makeText(context, failMsg, Toast.LENGTH_LONG).show()
+                                menuModels.forEach { model ->
+                                    DropdownMenuItem(
+                                        text = { Text(model) },
+                                        onClick = {
+                                            syncCloudProviderLive(editingUrl, editingKey, model)
+                                            coroutineScope.launch { dataStore?.setCloudModelName(model) }
+                                            modelDropdownExpanded = false
                                         }
                                     )
-                                } finally {
-                                    isTestingResponse = false
                                 }
                             }
-                        },
-                        enabled = !isTestingResponse,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(if (isTestingResponse) "Testing..." else "Test Response")
-                    }
+                        }
 
-                    testResponseStatus?.let { statusText ->
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (statusText.startsWith("Success")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Button(
+                            onClick = {
+                                if (isTestingResponse) return@Button
+                                coroutineScope.launch {
+                                    if (cloudModelName.isBlank()) {
+                                        val errMsg = "Please select a model from the list first."
+                                        testResponseStatus = "Test Failed: $errMsg"
+                                        Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
+                                        return@launch
+                                    }
+                                    isTestingResponse = true
+                                    testResponseStatus = "Testing response for $cloudModelName..."
+                                    try {
+                                        val result = CloudGatewayLlmProvider.testResponse(editingUrl, editingKey, cloudModelName)
+                                        result.fold(
+                                            onSuccess = { responseText ->
+                                                val successMsg = "Success: Model $cloudModelName responded: $responseText"
+                                                testResponseStatus = successMsg
+                                                Toast.makeText(context, successMsg, Toast.LENGTH_LONG).show()
+                                            },
+                                            onFailure = { error ->
+                                                val failMsg = "Test Failed: ${error.message ?: "Unknown error"}"
+                                                testResponseStatus = failMsg
+                                                Toast.makeText(context, failMsg, Toast.LENGTH_LONG).show()
+                                            }
+                                        )
+                                    } finally {
+                                        isTestingResponse = false
+                                    }
+                                }
+                            },
+                            enabled = !isTestingResponse,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (isTestingResponse) "Testing..." else "Test Response")
+                        }
+
+                        testResponseStatus?.let { statusText ->
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (statusText.startsWith("Success")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // --- SECTION 2.6: Local On-Device Model Setup ---
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Local On-Device Model",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+        // --- SECTION 2.6: Local On-Device Model Setup (Debug only) ---
+        if (BuildConfig.DEBUG && debugLlmBridge.isDebugModelSupported) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Select a local model file up to 10 GB (.task, .litertlm, .tflite, .gguf).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(
-                                text = "Format Compatibility:",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "• .task / .litertlm (MediaPipe GenAI / LiteRT-LM): Full on-device chat inference",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = "• .tflite / .gguf: Header & integrity validation only (requires Cloud API key for chat)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    if (localModelUri.isNotBlank()) {
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            text = "Current Model URI: $localModelUri",
+                            text = "Local On-Device Model",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Select a local model file up to 10 GB (.task, .litertlm, .tflite, .gguf).",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.secondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                val intent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("https://huggingface.co/models?search=mediapipe+llm")
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = "Format Compatibility:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
-                                try {
-                                    context.startActivity(intent)
-                                } catch (_: Exception) {
-                                    localModelStatusMessage = "No browser app found to open download link."
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Download Model", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "• .task / .litertlm (MediaPipe GenAI / LiteRT-LM): Full on-device chat inference",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "• .tflite / .gguf: Header & integrity validation only (requires Cloud API key for chat)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
 
-                        Button(
-                            onClick = {
-                                documentLauncher.launch(arrayOf("*/*"))
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Browse Model", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Cached on device: ${LocalOnDeviceLlmProvider.formatByteSize(cachedModelsBytes)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                coroutineScope.launch {
-                                    val freed = localProvider?.clearLocalModelCache() ?: 0L
-                                    cachedModelsBytes = localProvider?.getCachedModelsSizeBytes() ?: 0L
-                                    localModelStatusMessage = if (freed > 0) {
-                                        "Freed ${LocalOnDeviceLlmProvider.formatByteSize(freed)} from local cache."
-                                    } else {
-                                        "Local model cache is already empty."
-                                    }
-                                }
-                            },
-                            enabled = cachedModelsBytes > 0L
-                        ) {
-                            Text("Clear Local Model Cache")
-                        }
-                    }
-
-                    val vp = validationProgressState
-                    if (isValidatingLocalModel || vp != null) {
                         Spacer(modifier = Modifier.height(12.dp))
-                        val animatedProgress by animateFloatAsState(
-                            targetValue = vp?.progress ?: 0.05f,
-                            label = "modelValidationProgress"
-                        )
-                        val percent = (animatedProgress * 100).toInt().coerceIn(0, 100)
+
+                        if (localModelUri.isNotBlank()) {
+                            Text(
+                                text = "Current Model URI: $localModelUri",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val intent = Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse("https://huggingface.co/models?search=mediapipe+llm")
+                                    )
+                                    try {
+                                        context.startActivity(intent)
+                                    } catch (_: Exception) {
+                                        localModelStatusMessage = "No browser app found to open download link."
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Download Model", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+
+                            Button(
+                                onClick = {
+                                    documentLauncher.launch(arrayOf("*/*"))
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Browse Model", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = vp?.currentStep?.title ?: "Validating...",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
+                                text = "Cached on device: ${debugLlmBridge.formatByteSize(cachedModelsBytes)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        val freed = debugLlmBridge.clearLocalModelCache(llmProviders)
+                                        cachedModelsBytes = debugLlmBridge.getCachedModelsSizeBytes(llmProviders)
+                                        localModelStatusMessage = if (freed > 0) {
+                                            "Freed ${debugLlmBridge.formatByteSize(freed)} from local cache."
+                                        } else {
+                                            "Local model cache is already empty."
+                                        }
+                                    }
+                                },
+                                enabled = cachedModelsBytes > 0L
+                            ) {
+                                Text("Clear Local Model Cache")
+                            }
+                        }
+
+                        val vp = validationProgressState
+                        if (isValidatingLocalModel || vp != null) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            val animatedProgress by animateFloatAsState(
+                                targetValue = vp?.progress ?: 0.05f,
+                                label = "modelValidationProgress"
+                            )
+                            val percent = (animatedProgress * 100).toInt().coerceIn(0, 100)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = vp?.currentStep?.title ?: "Validating...",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (vp?.currentStep == ValidationStep.FAILED) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                                Text(
+                                    text = "$percent%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { animatedProgress },
+                                modifier = Modifier.fillMaxWidth(),
                                 color = if (vp?.currentStep == ValidationStep.FAILED) {
                                     MaterialTheme.colorScheme.error
                                 } else {
                                     MaterialTheme.colorScheme.primary
                                 }
                             )
-                            Text(
-                                text = "$percent%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        LinearProgressIndicator(
-                            progress = { animatedProgress },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = if (vp?.currentStep == ValidationStep.FAILED) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            }
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
 
-                        // Visual 4-step checklist
-                        val orderedSteps = listOf(
-                            ValidationStep.VERIFYING_DESCRIPTOR,
-                            ValidationStep.CHECKING_HEADER,
-                            ValidationStep.TESTING_INTERPRETER,
-                            ValidationStep.INSPECTING_TENSORS
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            orderedSteps.forEach { step ->
-                                val isDone = vp?.completedSteps?.contains(step) == true
-                                val isCurrent = isValidatingLocalModel && vp?.currentStep == step
-                                val isFailedAtStep = vp?.currentStep == ValidationStep.FAILED && !isDone &&
-                                    (vp.completedSteps.size == orderedSteps.indexOf(step))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    when {
-                                        isDone -> Icon(
-                                            imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = "Passed",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        isFailedAtStep -> Icon(
-                                            imageVector = Icons.Rounded.Error,
-                                            contentDescription = "Failed",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        isCurrent -> CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                        else -> Icon(
-                                            imageVector = Icons.Rounded.Warning,
-                                            contentDescription = "Pending",
-                                            tint = MaterialTheme.colorScheme.outline,
-                                            modifier = Modifier.size(14.dp)
+                            // Visual 4-step checklist
+                            val orderedSteps = listOf(
+                                ValidationStep.VERIFYING_DESCRIPTOR,
+                                ValidationStep.CHECKING_HEADER,
+                                ValidationStep.TESTING_INTERPRETER,
+                                ValidationStep.INSPECTING_TENSORS
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                orderedSteps.forEach { step ->
+                                    val isDone = vp?.completedSteps?.contains(step) == true
+                                    val isCurrent = isValidatingLocalModel && vp?.currentStep == step
+                                    val isFailedAtStep = vp?.currentStep == ValidationStep.FAILED && !isDone &&
+                                        (vp.completedSteps.size == orderedSteps.indexOf(step))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        when {
+                                            isDone -> Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = "Passed",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            isFailedAtStep -> Icon(
+                                                imageVector = Icons.Rounded.Error,
+                                                contentDescription = "Failed",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            isCurrent -> CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                            else -> Icon(
+                                                imageVector = Icons.Rounded.Warning,
+                                                contentDescription = "Pending",
+                                                tint = MaterialTheme.colorScheme.outline,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = step.title,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = when {
+                                                isFailedAtStep -> MaterialTheme.colorScheme.error
+                                                isDone -> MaterialTheme.colorScheme.onSurface
+                                                isCurrent -> MaterialTheme.colorScheme.primary
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
                                         )
                                     }
-                                    Text(
-                                        text = step.title,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = when {
-                                            isFailedAtStep -> MaterialTheme.colorScheme.error
-                                            isDone -> MaterialTheme.colorScheme.onSurface
-                                            isCurrent -> MaterialTheme.colorScheme.primary
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                    )
                                 }
                             }
-                        }
 
-                        if (!isValidatingLocalModel && localModelValidationResult != null) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Surface(
-                                color = if (localModelValidationResult == true) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.errorContainer
-                                },
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                            if (!isValidatingLocalModel && localModelValidationResult != null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    color = if (localModelValidationResult == true) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    },
+                                    shape = RoundedCornerShape(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = if (localModelValidationResult == true) Icons.Rounded.CheckCircle else Icons.Rounded.Error,
-                                        contentDescription = null,
-                                        tint = if (localModelValidationResult == true) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = localModelValidationMessage ?: "",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (localModelValidationResult == true) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = if (localModelValidationResult == true) Icons.Rounded.CheckCircle else Icons.Rounded.Error,
+                                            contentDescription = null,
+                                            tint = if (localModelValidationResult == true) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = localModelValidationMessage ?: "",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (localModelValidationResult == true) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    localModelStatusMessage?.let { msg ->
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        localModelStatusMessage?.let { msg ->
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }
@@ -1312,9 +1411,9 @@ fun SettingsScreen(
                     )
                     Text(
                         text = if (activeCallMode == CallConfirmationMode.CONFIRM_BEFORE_CALL)
-                            "JarviX will ask for confirmation before dialing a contact."
+                            "Jarvis will ask for confirmation before dialing a contact."
                         else
-                            "JarviX will place phone calls immediately without asking.",
+                            "Jarvis will place phone calls to saved preferred contacts immediately without asking.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1407,7 +1506,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Choose how you want to wake JarviX up",
+                        text = "Choose how you want to wake Jarvis up",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1459,7 +1558,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     if (!isVoiceWakeSelected) {
                         Text(
-                            text = "Background microphone is OFF so videos on Facebook/YouTube never pause. Set JarviX as your default Digital Assistant below to launch with a long-press of the Power button.",
+                            text = "Background microphone is OFF so videos on Facebook/YouTube never pause. Set Jarvis as your default Digital Assistant below to launch with a long-press of the Power button.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1482,12 +1581,12 @@ fun SettingsScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Set JarviX as Default Digital Assistant")
+                            Text("Set Jarvis as Default Digital Assistant")
                         }
                     } else {
                         Text(
                             text = if (sileroModelPresent) {
-                                "ONNX Silero VAD active — listens for \"JarviX\" / \"Jarvis\" without continuous polling."
+                                "ONNX Silero VAD active — listens for \"Hey Jarvis\" without continuous polling."
                             } else {
                                 "ONNX Runtime ready — add assets/models/silero_vad.onnx for neural VAD (energy VAD fallback currently active)."
                             },
@@ -1648,7 +1747,7 @@ fun SettingsScreen(
             }
         }
 
-        // --- SECTION 3: Autonomy Mode Switch ---
+        // --- SECTION 3: Safety & Confirmation Policy (Non-bypassable) ---
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -1657,56 +1756,18 @@ fun SettingsScreen(
                 )
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Autonomy Mode",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = if (autonomyMode == AutonomyMode.CONTROLLED) "CONTROLLED Mode" else "ADVANCED AUTONOMOUS Mode",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                        }
-
-                        Switch(
-                            checked = autonomyMode == AutonomyMode.ADVANCED_AUTONOMOUS,
-                            modifier = Modifier.semantics {
-                                contentDescription = "Toggle Advanced Autonomous Mode"
-                            },
-                            onCheckedChange = { isAdvanced ->
-                                val newMode = if (isAdvanced) AutonomyMode.ADVANCED_AUTONOMOUS else AutonomyMode.CONTROLLED
-                                autonomyPolicy.setMode(newMode)
-                                autonomyMode = newMode
-                            }
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = when (autonomyMode) {
-                                AutonomyMode.CONTROLLED -> "Controlled Mode: Safe execution requiring user confirmation for medium, high, and critical risk operations."
-                                AutonomyMode.ADVANCED_AUTONOMOUS -> "Advanced Autonomous Mode: Automatically executes low, medium, and high risk tasks. Retains approval requirement only for critical risk tasks."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
+                    Text(
+                        text = "Safety & Confirmation Policy",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Calls to new/ambiguous contacts, SMS, WhatsApp messages, send, publish, delete, and submit actions always require your explicit confirmation. Banking, UPI, wallet, password-manager apps and payments are always blocked. Saved preferred contacts can use Direct Call if selected above.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -1838,7 +1899,7 @@ fun SettingsScreen(
                         if (savedAddresses.isEmpty()) {
                             val fallbackText = listOf(savedDefaultAddressLabel, savedDefaultPincode).filter { it.isNotBlank() }.joinToString(", ")
                             Text(
-                                text = fallbackText.ifBlank { "No saved address yet (tap + Add or let JarviX ask)" },
+                                text = fallbackText.ifBlank { "No saved address yet (tap + Add or let Jarvis ask)" },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2006,7 +2067,7 @@ fun SettingsScreen(
                             )
                             OutlinedButton(
                                 onClick = {
-                                    shizukuAdapter?.requestShizukuPermission()
+                                    editionCapabilities.requestShizukuPermission()
                                 },
                                 enabled = shizukuInstalledAndRunning && !shizukuGranted
                             ) {
@@ -2250,7 +2311,12 @@ fun SettingsScreen(
                                     }
                                 }
                             } else {
-                                settingsLocationLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+                                val perms = if (BuildConfig.IS_POWER_EDITION) {
+                                    arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+                                } else {
+                                    arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                }
+                                settingsLocationLauncher.launch(perms)
                             }
                         },
                         modifier = Modifier.fillMaxWidth()

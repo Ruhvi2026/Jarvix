@@ -2,6 +2,7 @@ package com.example.jarvix.device.stt
 
 import android.media.AudioFormat
 import android.media.MediaRecorder
+import com.example.jarvix.domain.provider.CloudGatewayLlmProvider
 import com.example.jarvix.domain.provider.SttCallback
 import com.example.jarvix.domain.provider.SttError
 import com.example.jarvix.domain.provider.SttProvider
@@ -385,6 +386,7 @@ class WhisperSttProvider @JvmOverloads constructor(
             return@withContext availabilityChecker.invoke()
         }
         if (endpointUrl.isBlank()) return@withContext false
+        if (!CloudGatewayLlmProvider.isAllowedEndpointUrl(endpointUrl)) return@withContext false
         if (endpointUrl.contains("openai.com") && apiKey.isBlank()) return@withContext false
         true
     }
@@ -403,6 +405,11 @@ class WhisperSttProvider @JvmOverloads constructor(
 
             if (endpointUrl.isBlank()) {
                 callback.onError(SttError.ConfigurationError("Whisper endpoint URL is blank"))
+                return@withContext
+            }
+
+            if (!CloudGatewayLlmProvider.isAllowedEndpointUrl(endpointUrl)) {
+                callback.onError(SttError.ConfigurationError("Whisper endpoint must use HTTPS (or HTTP loopback for local testing)"))
                 return@withContext
             }
 

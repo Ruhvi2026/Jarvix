@@ -225,9 +225,7 @@ class AIOrchestratorTest {
         val fakeController = FakeDeviceController()
         val orchestrator = AIOrchestrator(
             deviceController = fakeController,
-            autonomyPolicy = com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy(
-                com.example.jarvix.domain.autonomy.AutonomyMode.ADVANCED_AUTONOMOUS
-            )
+            autonomyPolicy = com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy()
         )
 
         val deviceTasks = listOf(
@@ -241,6 +239,11 @@ class AIOrchestratorTest {
 
             orchestrator.submitTask(task)
             testDispatcher.scheduler.advanceUntilIdle()
+
+            if (orchestrator.state.value.currentState == ExecutionState.WAITING_APPROVAL) {
+                orchestrator.approvePendingTask()
+                testDispatcher.scheduler.advanceUntilIdle()
+            }
 
             assertEquals(ExecutionState.COMPLETED, orchestrator.state.value.currentState)
             assertTrue("observeScreen() MUST be called for device task '$task'", fakeController.observeScreenCallCount > 0)
@@ -362,9 +365,7 @@ class AIOrchestratorTest {
     @Test
     fun testApprovalGate_approveAndRejectPendingTask() = runTest {
         val fakeController = FakeDeviceController()
-        val policy = com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy(
-            com.example.jarvix.domain.autonomy.AutonomyMode.CONTROLLED
-        )
+        val policy = com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy()
         val orchestrator = AIOrchestrator(
             deviceController = fakeController,
             autonomyPolicy = policy
@@ -428,7 +429,14 @@ class AIOrchestratorTest {
         val fakeController = FakeDeviceController()
         val providerManager = com.example.jarvix.domain.provider.DefaultAIProviderManager().apply {
             registerLlmProvider(com.example.jarvix.domain.provider.CloudGatewayLlmProvider(apiKey = null))
-            registerLlmProvider(com.example.jarvix.domain.provider.LocalOnDeviceLlmProvider(isModelDownloaded = false, isModelReady = false))
+            registerLlmProvider(
+                com.example.jarvix.domain.provider.MockLlmProvider(
+                    id = "local_on_device",
+                    name = "Local On-Device LLM Provider",
+                    available = false,
+                    isLocal = true
+                )
+            )
         }
         val orchestrator = AIOrchestrator(deviceController = fakeController, aiProviderManager = providerManager)
 
@@ -453,5 +461,69 @@ class AIOrchestratorTest {
 
         orchestrator.setOperationMode(com.example.jarvix.domain.agent.AgentOperationMode.DRY_RUN)
         assertEquals(com.example.jarvix.domain.agent.AgentOperationMode.DRY_RUN, orchestrator.state.value.operationMode)
+    }
+
+    @Test
+    fun testStandardEdition_gatesScreenshotAndReadScreen() = runTest {
+        val fakeController = FakeDeviceController()
+        val orchestrator = AIOrchestrator(fakeController).apply {
+            setEditionCapabilities(com.example.jarvix.domain.edition.NoOpEditionCapabilities)
+        }
+
+        orchestrator.submitTask("take a screenshot")
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(ExecutionState.FAILED, orchestrator.state.value.currentState)
+        assertNull(fakeController.lastExecutedAction)
+
+        orchestrator.submitTask("read my screen")
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(ExecutionState.FAILED, orchestrator.state.value.currentState)
+        assertNull(fakeController.lastExecutedAction)
+    }
+
+    @Test
+    fun testPlaceCallFallback_respectsSafetyGateBankingStopAndConfirmation() = runTest {
+        val bankingController = object : FakeDeviceController() {
+            override suspend fun observeScreen(): ScreenObservation {
+                observeScreenCallCount++
+                return ScreenObservation(
+                    elements = listOf(
+                        UiElement(
+                            text = "Balance",
+                            contentDescription = null,
+                            viewIdResourceName = null,
+                            className = "android.widget.TextView",
+                            bounds = android.graphics.Rect(0, 0, 100, 100),
+                            isClickable = false,
+                            isEditable = false,
+                            isScrollable = false
+                        )
+                    ),
+                    screenWidth = 1080,
+                    screenHeight = 2400,
+                    density = 2.0f,
+                    rotation = 0,
+                    packageName = "com.phonepe.app"
+                )
+            }
+        }
+        val bankingOrchestrator = AIOrchestrator(bankingController)
+        bankingOrchestrator.submitTask("call Mom")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(ExecutionState.HARD_PAUSED, bankingOrchestrator.state.value.currentState)
+        assertEquals(
+            com.example.jarvix.domain.agent.AgentPauseReason.BANKING_BLOCKED,
+            bankingOrchestrator.state.value.pauseReason
+        )
+        assertNull(bankingController.lastExecutedAction)
+
+        val normalController = FakeDeviceController()
+        val normalOrchestrator = AIOrchestrator(normalController)
+        normalOrchestrator.submitTask("call Mom")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(ExecutionState.WAITING_APPROVAL, normalOrchestrator.state.value.currentState)
+        assertNull(normalController.lastExecutedAction)
     }
 }

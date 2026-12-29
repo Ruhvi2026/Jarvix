@@ -1,6 +1,6 @@
 package com.example.jarvix.domain.agent
 
-import com.example.jarvix.accessibility.JarvixAccessibilityService
+import com.example.jarvix.domain.guardrails.HardGuardrailEngine
 import com.example.jarvix.domain.model.ScreenObservation
 import com.example.jarvix.domain.model.UiElement
 
@@ -77,9 +77,12 @@ object NodeTreePruner {
             if (idx > 0) sb.append(',')
             val safeText = when {
                 elem.isPassword -> "[REDACTED]"
-                else -> JarvixAccessibilityService.redactIfSensitive(elem.text, false, 0)
+                else -> HardGuardrailEngine.redactSensitiveText(elem.text, false, 0)
             }?.take(120)
-            val safeDesc = elem.contentDescription?.take(120)
+            val safeDesc = when {
+                elem.isPassword -> "[REDACTED]"
+                else -> HardGuardrailEngine.redactSensitiveText(elem.contentDescription, false, 0)
+            }?.take(120)
             val shortResId = elem.viewIdResourceName?.substringAfterLast(":id/")?.take(60)
 
             val x1 = ((elem.bounds.left.toFloat() / width) * 1000f).toInt().coerceIn(0, 1000)

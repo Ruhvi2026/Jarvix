@@ -23,7 +23,7 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "sy
 
 enum class CallConfirmationMode(val key: String, val label: String) {
     CONFIRM_BEFORE_CALL("confirm_before_call", "Confirm Before Call"),
-    DIRECT_CALL("direct_call", "Direct Call");
+    DIRECT_CALL("direct_call", "Direct Call (Saved Preferred Only)");
 
     companion object {
         fun fromKey(key: String?): CallConfirmationMode {

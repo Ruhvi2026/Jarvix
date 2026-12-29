@@ -19,9 +19,14 @@ local.properties
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
 *.pem
 *.key
 *.keystore
+
+# Dependencies
+node_modules/
 
 # User-specific IDE & temp files
 .idea/deploymentTargetSelector.xml

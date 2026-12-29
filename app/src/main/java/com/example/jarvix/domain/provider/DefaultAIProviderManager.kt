@@ -35,7 +35,7 @@ class DefaultAIProviderManager : AIProviderManager {
             forceOffline = true
 
             val localLlm = llmProviders["local_on_device"]
-                ?: llmProviders.values.firstOrNull { it.isLocal || it is LocalOnDeviceLlmProvider }
+                ?: llmProviders.values.firstOrNull { it.isLocal }
             if (localLlm != null) activeLlmId = localLlm.getProviderId()
 
             val offlineStt = sttProviders["android_native_stt"]
@@ -99,7 +99,7 @@ class DefaultAIProviderManager : AIProviderManager {
     override fun getActiveLlmProvider(): LlmProvider? {
         if (forceOffline) {
             return llmProviders["local_on_device"]
-                ?: llmProviders.values.firstOrNull { it.isLocal || it is LocalOnDeviceLlmProvider }
+                ?: llmProviders.values.firstOrNull { it.isLocal }
         }
         return activeLlmId?.let { llmProviders[it] }
     }
@@ -145,7 +145,7 @@ class DefaultAIProviderManager : AIProviderManager {
     override suspend fun selectBestAvailableLlmProvider(): LlmProvider? {
         if (forceOffline) {
             val localProvider = llmProviders["local_on_device"]
-                ?: llmProviders.values.firstOrNull { it.isLocal || it is LocalOnDeviceLlmProvider }
+                ?: llmProviders.values.firstOrNull { it.isLocal }
             if (localProvider != null && safeIsAvailable(localProvider)) {
                 activeLlmId = localProvider.getProviderId()
                 return localProvider
@@ -158,22 +158,16 @@ class DefaultAIProviderManager : AIProviderManager {
             if (safeIsAvailable(active)) return active
         }
 
-        // 2. Cloud Gateway next
-        val cloudProvider = llmProviders["cloud_gateway"]
+        // 2. Cloud Gateway next (Jarvis Cloud AI / owner-managed backend)
+        val cloudProvider = llmProviders["jarvis_cloud"]
+            ?: llmProviders["cloud_gateway"]
             ?: llmProviders.values.firstOrNull { !it.isLocal }
         if (cloudProvider != null && safeIsAvailable(cloudProvider)) {
             activeLlmId = cloudProvider.getProviderId()
             return cloudProvider
         }
 
-        // 3. Local On-Device fallback
-        val localProvider = llmProviders["local_on_device"]
-            ?: llmProviders.values.firstOrNull { it.isLocal || it is LocalOnDeviceLlmProvider }
-        if (localProvider != null && safeIsAvailable(localProvider)) {
-            activeLlmId = localProvider.getProviderId()
-            return localProvider
-        }
-
+        // No silent local-LLM fallback in production; return null so cloud tasks pause safely.
         return null
     }
 

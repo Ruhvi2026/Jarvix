@@ -32,28 +32,22 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.jarvix.BuildConfig
-import com.example.jarvix.accessibility.JarvixAccessibilityService
-import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
-import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
+import com.example.jarvix.domain.edition.EditionCapabilities
+import com.example.jarvix.domain.edition.NoOpEditionCapabilities
 
 @Composable
 fun DashboardScreen(
-    accessibilityConnected: Boolean = JarvixAccessibilityService.instance != null,
-    shizukuReady: Boolean = false,
-    accessibilityAdapter: AccessibilityDeviceAdapter? = null,
-    shizukuAdapter: ShizukuDeviceAdapter? = null,
+    editionCapabilities: EditionCapabilities = NoOpEditionCapabilities,
+    accessibilityConnected: Boolean = editionCapabilities.isAccessibilityConnected(),
+    shizukuReady: Boolean = editionCapabilities.isShizukuGranted(),
     onNavigateToChat: () -> Unit,
     onNavigateToSettings: () -> Unit = {}
 ) {
-    var liveAccessibility by remember {
-        mutableStateOf(accessibilityAdapter?.isServiceConnected() ?: accessibilityConnected)
-    }
-    var liveShizuku by remember {
-        mutableStateOf(shizukuAdapter?.isShizukuAvailable() ?: shizukuReady)
-    }
+    var liveAccessibility by remember { mutableStateOf(accessibilityConnected) }
+    var liveShizuku by remember { mutableStateOf(shizukuReady) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        liveAccessibility = accessibilityAdapter?.isServiceConnected() ?: (JarvixAccessibilityService.instance != null)
-        liveShizuku = shizukuAdapter?.isShizukuAvailable() ?: shizukuReady
+        liveAccessibility = editionCapabilities.isAccessibilityConnected()
+        liveShizuku = editionCapabilities.isShizukuGranted()
     }
     Column(
         modifier = Modifier
@@ -85,7 +79,7 @@ fun DashboardScreen(
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "Welcome to JarviX Core (v${BuildConfig.VERSION_NAME})",
+            text = "Welcome to Jarvis Core (v${BuildConfig.VERSION_NAME})",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onBackground
         )

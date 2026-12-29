@@ -355,7 +355,7 @@ private fun AssistantOverlaySheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "JarviX",
+                        text = "Jarvis",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
@@ -465,7 +465,7 @@ private fun AssistantOverlaySheet(
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 6.dp),
-                    placeholder = { Text("Ask JarviX...") },
+                    placeholder = { Text("Ask Jarvis...") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(

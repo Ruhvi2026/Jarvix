@@ -10,9 +10,11 @@ import com.example.jarvix.domain.model.UIAction
 import com.example.jarvix.domain.model.UiTarget
 
 /**
- * Domain interface defining hardware and OS automation contracts for JarviX.
+ * Domain interface defining hardware and OS automation contracts for Jarvis.
  */
 interface DeviceController {
+    fun isAdapterAvailable(): Boolean = true
+
     suspend fun getDeviceInfo(): DeviceInfo
     suspend fun observeScreen(): ScreenObservation
 

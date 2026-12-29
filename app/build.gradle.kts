@@ -23,6 +23,10 @@ android {
             isIgnoreExitValue = true
         }.standardOutput.asText.map { it.trim().ifEmpty { "unknown" } }.orElse("unknown").get()
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitSha\"")
+        // Public client configuration only (NO provider secrets or service-role keys in APK!)
+        buildConfigField("String", "SUPABASE_URL", "\"https://herpehkdrtkitwzurxgv.supabase.co\"")
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_J-n9djXZMIDP5bUJzXLnrQ__MYv0pzk\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"597846857910-62frn4kprs58qqh7d0ksp3r6gu3n3jjc.apps.googleusercontent.com\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -46,7 +50,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "JARVIS_API_BASE_URL", "\"http://10.0.2.2:8787\"")
+        }
         release {
+            buildConfigField("String", "JARVIS_API_BASE_URL", "\"https://jarvis-api-gateway-prod.jarviscomputers-online.workers.dev\"")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
@@ -89,15 +97,18 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.core)
-    implementation(libs.shizuku.api)
-    implementation(libs.shizuku.provider)
-    implementation(libs.tensorflow.lite)
-    implementation(libs.tensorflow.lite.support) {
+    "powerImplementation"(libs.shizuku.api)
+    "powerImplementation"(libs.shizuku.provider)
+    debugImplementation(libs.tensorflow.lite)
+    debugImplementation(libs.tensorflow.lite.support) {
         exclude(group = "org.tensorflow", module = "tensorflow-lite-support-api")
     }
-    implementation(libs.mediapipe.tasks.genai)
+    debugImplementation(libs.mediapipe.tasks.genai)
     implementation(libs.onnxruntime.android)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
 
     testImplementation(libs.androidx.core)
     testImplementation(libs.androidx.junit)

@@ -1,14 +1,12 @@
 package com.example.jarvix.orchestrator
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.jarvix.accessibility.JarvixAccessibilityService
 import com.example.jarvix.data.datastore.CallConfirmationMode
 import com.example.jarvix.data.datastore.SearchEngine
 import com.example.jarvix.data.entity.PriceSnapshotEntity
 import com.example.jarvix.data.repository.MemoryRepository
-import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
-import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
 import com.example.jarvix.device.app.AppResolver
 import com.example.jarvix.device.app.PackageManagerAppResolver
 import com.example.jarvix.device.audio.CallStateMonitor
@@ -28,7 +26,14 @@ import com.example.jarvix.domain.autonomy.DefaultAutonomyPolicy
 import com.example.jarvix.domain.autonomy.DefaultToolRegistry
 import com.example.jarvix.domain.autonomy.Tool
 import com.example.jarvix.domain.autonomy.ToolRegistry
+import com.example.jarvix.domain.edition.EditionCapabilities
+import com.example.jarvix.domain.edition.NoOpEditionCapabilities
+import com.example.jarvix.domain.execution.GuardedActionDispatcher
+import com.example.jarvix.domain.execution.GuardedDispatchOutcome
+import com.example.jarvix.domain.guardrails.ActionSafetyGate
 import com.example.jarvix.domain.guardrails.HardGuardrailEngine
+import com.example.jarvix.domain.guardrails.SafetyContext
+import com.example.jarvix.domain.guardrails.SafetyGateDecision
 import com.example.jarvix.domain.intent.DefaultIntentClassifier
 import com.example.jarvix.domain.intent.ExitIntentGate
 import com.example.jarvix.domain.intent.IntentClassifier
@@ -62,6 +67,7 @@ import com.example.jarvix.domain.planner.StepTargetHint
 import com.example.jarvix.domain.provider.AIProviderManager
 import com.example.jarvix.domain.provider.LlmOptions
 import com.example.jarvix.domain.provider.LlmProvider
+import com.example.jarvix.domain.tools.LocalWeatherHelper
 import com.example.jarvix.domain.tools.WebSearchTool
 import com.example.jarvix.domain.verification.DefaultVerificationEngine
 import com.example.jarvix.domain.verification.VerificationEngine
@@ -179,13 +185,16 @@ class AIOrchestrator(
     @Volatile private var activeJob: Job? = null
     @Volatile private var pendingExecution: PendingExecution? = null
     @Volatile private var cachedDefaultController: DeviceController? = null
-    @Volatile private var cachedShizukuAdapter: ShizukuDeviceAdapter? = null
+    @Volatile private var appContext: Context? = null
+    @Volatile private var editionCapabilities: EditionCapabilities = NoOpEditionCapabilities
     @Volatile private var systemToolsAdapter: SystemToolsAdapter? = null
     @Volatile private var communicationToolsAdapter: CommunicationToolsAdapter? = null
     @Volatile private var callStateMonitor: CallStateMonitor? = null
     @Volatile private var pendingVoiceCall: PendingVoiceCall? = null
     @Volatile private var activeContextSnapshot: ActiveContextSnapshot? = null
     @Volatile private var hardGuardrailEngine: HardGuardrailEngine = HardGuardrailEngine()
+    @Volatile private var actionSafetyGate: ActionSafetyGate = ActionSafetyGate(hardGuardrailEngine)
+    @Volatile private var guardedActionDispatcher: GuardedActionDispatcher = GuardedActionDispatcher(actionSafetyGate)
     @Volatile private var screenCaptureCoordinator: ScreenCaptureCoordinator = ScreenCaptureCoordinator()
     @Volatile private var overlayController: OverlayController = NoOpOverlayController
     @Volatile private var activeAgentLoop: PhoneUseAgentLoop? = null
@@ -194,6 +203,8 @@ class AIOrchestrator(
 
     private val conversationHistory = ArrayDeque<Pair<String, String>>()
 
+    fun setAppContext(context: Context) { this.appContext = context.applicationContext }
+    fun setEditionCapabilities(capabilities: EditionCapabilities) { this.editionCapabilities = capabilities }
     fun setDeviceController(controller: DeviceController) { this.deviceController = controller }
     fun setProviderManager(providerManager: AIProviderManager) { this.aiProviderManager = providerManager }
     fun setLlmProvider(provider: LlmProvider) { this.llmProvider = provider }
@@ -206,7 +217,11 @@ class AIOrchestrator(
     fun setSystemToolsAdapter(adapter: SystemToolsAdapter) { this.systemToolsAdapter = adapter }
     fun setCommunicationToolsAdapter(adapter: CommunicationToolsAdapter) { this.communicationToolsAdapter = adapter }
     fun setCallStateMonitor(monitor: CallStateMonitor) { this.callStateMonitor = monitor }
-    fun setHardGuardrailEngine(engine: HardGuardrailEngine) { this.hardGuardrailEngine = engine }
+    fun setHardGuardrailEngine(engine: HardGuardrailEngine) {
+        this.hardGuardrailEngine = engine
+        this.actionSafetyGate = ActionSafetyGate(engine)
+        this.guardedActionDispatcher = GuardedActionDispatcher(this.actionSafetyGate)
+    }
     fun setScreenCaptureCoordinator(coordinator: ScreenCaptureCoordinator) { this.screenCaptureCoordinator = coordinator }
     fun setOverlayController(controller: OverlayController) {
         this.overlayController = controller
@@ -318,12 +333,9 @@ class AIOrchestrator(
 
     private fun getController(): DeviceController {
         deviceController?.let { return it }
+        editionCapabilities.activeDeviceControllerOrNull()?.let { return it }
         cachedDefaultController?.let { return it }
-        val shizuku = ShizukuDeviceAdapter().also { cachedShizukuAdapter = it }
-        return ExecutionRouter(
-            accessibilityAdapter = AccessibilityDeviceAdapter(),
-            shizukuAdapter = shizuku
-        ).also { cachedDefaultController = it }
+        return ExecutionRouter().also { cachedDefaultController = it }
     }
 
     private suspend fun getActiveLlmProvider(): LlmProvider? {
@@ -356,6 +368,15 @@ class AIOrchestrator(
 
     private fun updateContextSnapshot(task: String, obs: ScreenObservation?) {
         if (obs == null || obs.errorCode == ErrorCode.OBSERVATION_UNAVAILABLE) return
+        val screenSafety = actionSafetyGate.evaluateScreenForReadOrCapture(
+            observation = obs,
+            liveForegroundPackage = editionCapabilities.liveForegroundPackageProvider().invoke()
+        )
+        if (screenSafety !is SafetyGateDecision.Allow) {
+            // Never cache protected banking/UPI/password/CAPTCHA screen text for later LLM prompts
+            activeContextSnapshot = null
+            return
+        }
         val summary = obs.elements
             .mapNotNull { it.text ?: it.contentDescription }
             .filter { it.isNotBlank() && it != "[REDACTED]" }
@@ -591,14 +612,14 @@ class AIOrchestrator(
                     val cloudModel = memoryRepository?.systemMemoryDataStore?.cloudModelNameFlow?.firstOrNull()
                     val recentTurns = synchronized(conversationHistory) {
                         conversationHistory.toList().takeLast(2)
-                            .joinToString("\n") { (q, a) -> "Prev User: $q | Prev JarviX: ${a.take(160)}" }
+                            .joinToString("\n") { (q, a) -> "Prev User: $q | Prev Jarvis: ${a.take(160)}" }
                     }
                     val screenPart = activeContextSnapshot?.takeIf {
                         (System.currentTimeMillis() - it.timestampMs) < 5 * 60 * 1000L
                     }?.let { "task=${it.task}, app=${it.foregroundPackage ?: "unknown"}, screen=${it.visibleScreenText.take(400)}" }
                     val ctxNote = listOfNotNull(screenPart, recentTurns.takeIf { it.isNotBlank() }).joinToString("\n").ifBlank { null }
                     appendLog("AI-First Router: asking ${activeLlm.getProviderName()} to understand instruction...")
-                    when (val decision = LlmAgentPlanner.routeWithLlm(trimmedTask, activeLlm, cloudModel, ctxNote)) {
+                    when (val decision = LlmAgentPlanner.routeWithLlm(trimmedTask, activeLlm, cloudModel, ctxNote, editionCapabilities.supportsPhoneAutomation)) {
                         is LlmRouteDecision.ExecutePlan -> {
                             appendLog("AI routed to ${decision.plan.steps.size} step(s): ${decision.plan.steps.joinToString { it.description }}")
                             val controller = getController()
@@ -616,19 +637,48 @@ class AIOrchestrator(
                             return@launch
                         }
                         is LlmRouteDecision.StartUiAgent -> {
+                            if (!editionCapabilities.supportsPhoneAutomation) {
+                                val msg = "Phone-screen UI automation is only available in Jarvis Power Edition."
+                                appendChatMessage(ChatRole.ASSISTANT, msg)
+                                _state.update { it.copy(currentState = ExecutionState.FAILED) }
+                                emitSpokenReply(msg, SpokenReplyMode.FOLLOW_UP_3S)
+                                return@launch
+                            }
                             appendLog("AI routed to Closed-Loop Phone-Use Agent: ${decision.goal}")
                             runClosedLoopUiAgent(decision.goal, activeLlm, cloudModel)
                             return@launch
                         }
                         is LlmRouteDecision.StartResearchCompareAgent -> {
+                            if (!editionCapabilities.supportsPhoneAutomation) {
+                                val searchPlan = ExecutionPlan(
+                                    taskPrompt = trimmedTask,
+                                    steps = listOf(PlanStep(1, "In-app web search for '${decision.goal}'", UIAction.InAppWebSearch(decision.goal))),
+                                    isExecutable = true
+                                )
+                                val controller = getController()
+                                val obs = ScreenObservation(emptyList(), 0, 0, 0f, 0, errorCode = ErrorCode.OBSERVATION_UNAVAILABLE)
+                                executeRemainingSteps(trimmedTask, controller, searchPlan, 0, obs, false)
+                                return@launch
+                            }
                             appendLog("AI routed to Autonomous Comparison Sub-Agent: ${decision.goal}")
                             runResearchCompareAgent(decision.goal, activeLlm, cloudModel)
                             return@launch
                         }
                         LlmRouteDecision.AnswerAsConversation -> {
                             if (LlmAgentPlanner.isFlightComparisonQuery(trimmedTask) || LlmAgentPlanner.isMultiAppCompareQuery(trimmedTask)) {
-                                appendLog("AI router produced conversation but query asks for comparison/flight: starting Autonomous Sub-Agent")
-                                runResearchCompareAgent(trimmedTask, activeLlm, cloudModel)
+                                if (editionCapabilities.supportsPhoneAutomation) {
+                                    appendLog("AI router produced conversation but query asks for comparison/flight: starting Autonomous Sub-Agent")
+                                    runResearchCompareAgent(trimmedTask, activeLlm, cloudModel)
+                                } else {
+                                    val searchPlan = ExecutionPlan(
+                                        taskPrompt = trimmedTask,
+                                        steps = listOf(PlanStep(1, "In-app web search for '$trimmedTask'", UIAction.InAppWebSearch(trimmedTask))),
+                                        isExecutable = true
+                                    )
+                                    val controller = getController()
+                                    val obs = ScreenObservation(emptyList(), 0, 0, 0f, 0, errorCode = ErrorCode.OBSERVATION_UNAVAILABLE)
+                                    executeRemainingSteps(trimmedTask, controller, searchPlan, 0, obs, false)
+                                }
                                 return@launch
                             }
                             val localPlan = agentPlanner.createPlan(trimmedTask, null, appResolver)
@@ -647,8 +697,19 @@ class AIOrchestrator(
                         LlmRouteDecision.FallbackToLocalPlanner -> {
                             appendLog("AI router unavailable; falling back to local offline planner...")
                             if (LlmAgentPlanner.isFlightComparisonQuery(trimmedTask) || LlmAgentPlanner.isMultiAppCompareQuery(trimmedTask)) {
-                                appendLog("Local fallback: routing flight/compare query to Autonomous Sub-Agent")
-                                runResearchCompareAgent(trimmedTask, activeLlm, cloudModel)
+                                if (editionCapabilities.supportsPhoneAutomation) {
+                                    appendLog("Local fallback: routing flight/compare query to Autonomous Sub-Agent")
+                                    runResearchCompareAgent(trimmedTask, activeLlm, cloudModel)
+                                } else {
+                                    val searchPlan = ExecutionPlan(
+                                        taskPrompt = trimmedTask,
+                                        steps = listOf(PlanStep(1, "In-app web search for '$trimmedTask'", UIAction.InAppWebSearch(trimmedTask))),
+                                        isExecutable = true
+                                    )
+                                    val controller = getController()
+                                    val obs = ScreenObservation(emptyList(), 0, 0, 0f, 0, errorCode = ErrorCode.OBSERVATION_UNAVAILABLE)
+                                    executeRemainingSteps(trimmedTask, controller, searchPlan, 0, obs, false)
+                                }
                                 return@launch
                             }
                         }
@@ -656,11 +717,23 @@ class AIOrchestrator(
                 }
 
                 if (LlmAgentPlanner.isFlightComparisonQuery(trimmedTask) || LlmAgentPlanner.isMultiAppCompareQuery(trimmedTask)) {
-                    appendLog("Deterministic fallback: routing flight/compare query to Autonomous Sub-Agent")
-                    val provider = activeLlm ?: getActiveLlmProvider()
-                    if (provider != null) {
-                        val cloudModel = memoryRepository?.systemMemoryDataStore?.cloudModelNameFlow?.firstOrNull()
-                        runResearchCompareAgent(trimmedTask, provider, cloudModel)
+                    if (editionCapabilities.supportsPhoneAutomation) {
+                        appendLog("Deterministic fallback: routing flight/compare query to Autonomous Sub-Agent")
+                        val provider = activeLlm ?: getActiveLlmProvider()
+                        if (provider != null) {
+                            val cloudModel = memoryRepository?.systemMemoryDataStore?.cloudModelNameFlow?.firstOrNull()
+                            runResearchCompareAgent(trimmedTask, provider, cloudModel)
+                            return@launch
+                        }
+                    } else {
+                        val searchPlan = ExecutionPlan(
+                            taskPrompt = trimmedTask,
+                            steps = listOf(PlanStep(1, "In-app web search for '$trimmedTask'", UIAction.InAppWebSearch(trimmedTask))),
+                            isExecutable = true
+                        )
+                        val controller = getController()
+                        val obs = ScreenObservation(emptyList(), 0, 0, 0f, 0, errorCode = ErrorCode.OBSERVATION_UNAVAILABLE)
+                        executeRemainingSteps(trimmedTask, controller, searchPlan, 0, obs, false)
                         return@launch
                     }
                 }
@@ -813,10 +886,11 @@ class AIOrchestrator(
         if (activeLlm != null) {
             val cloudModelName = memoryRepository?.systemMemoryDataStore?.cloudModelNameFlow?.firstOrNull()
             val ctxSnapshot = activeContextSnapshot?.takeIf {
-                (System.currentTimeMillis() - it.timestampMs) < 5 * 60 * 1000L
+                (System.currentTimeMillis() - it.timestampMs) < 5 * 60 * 1000L &&
+                    !actionSafetyGate.isPackageBlocked(it.foregroundPackage)
             }
             val systemPrompt = buildString {
-                appendLine("You are JarviX, a helpful bilingual Android AI assistant.")
+                appendLine("You are Jarvis, a helpful bilingual Android AI assistant.")
                 if (ctxSnapshot != null) {
                     appendLine("Active context:")
                     appendLine("- Recent/current task: ${ctxSnapshot.task}")
@@ -1122,8 +1196,9 @@ class AIOrchestrator(
             guardrailEngine = hardGuardrailEngine,
             captureCoordinator = screenCaptureCoordinator,
             overlayController = overlayController,
-            liveForegroundPackageProvider = { JarvixAccessibilityService.foregroundPackageFlow.value },
-            macroCache = AppUiMacroCache(memoryRepository)
+            liveForegroundPackageProvider = editionCapabilities.liveForegroundPackageProvider(),
+            macroCache = AppUiMacroCache(memoryRepository),
+            actionSafetyGate = actionSafetyGate
         )
         activeComparisonRunner = runner
 
@@ -1224,7 +1299,8 @@ class AIOrchestrator(
             guardrailEngine = hardGuardrailEngine,
             captureCoordinator = screenCaptureCoordinator,
             overlayController = overlayController,
-            liveForegroundPackageProvider = { JarvixAccessibilityService.foregroundPackageFlow.value }
+            liveForegroundPackageProvider = editionCapabilities.liveForegroundPackageProvider(),
+            safetyGate = actionSafetyGate
         )
         activeAgentLoop = loop
 
@@ -1317,6 +1393,86 @@ class AIOrchestrator(
                 return
             }
 
+            if ((resolvedAction is UIAction.ReadActiveScreen || resolvedAction is UIAction.TakeScreenshot) &&
+                !editionCapabilities.supportsPhoneAutomation
+            ) {
+                val msg = "Screen reading and automated screenshots are only available in Jarvis Power Edition."
+                appendChatMessage(ChatRole.ASSISTANT, msg)
+                _state.update {
+                    it.copy(
+                        currentState = ExecutionState.FAILED,
+                        logMessages = (it.logMessages + msg).takeLast(MAX_LOG_LINES)
+                    )
+                }
+                emitSpokenReply(msg, SpokenReplyMode.FOLLOW_UP_3S)
+                return
+            }
+
+            // Shared Central Safety Gate — cannot be bypassed by skipApprovalForFirst or planner mode
+            val livePkg = editionCapabilities.liveForegroundPackageProvider().invoke() ?: currentObs.packageName
+            if (resolvedAction !is UIAction.PlaceCall) {
+                val gateDecision = actionSafetyGate.evaluateAction(
+                    action = resolvedAction,
+                    context = SafetyContext(
+                        foregroundPackage = livePkg,
+                        observation = currentObs,
+                        operationMode = _state.value.operationMode,
+                        strictConfirmation = true,
+                        userConfirmedThisAction = skipApprovalForFirst && i == startIndex
+                    )
+                )
+                when (gateDecision) {
+                    is SafetyGateDecision.StopTask -> {
+                        appendChatMessage(ChatRole.ASSISTANT, gateDecision.message)
+                        _state.update {
+                            it.copy(
+                                currentState = ExecutionState.HARD_PAUSED,
+                                pauseReason = gateDecision.reason,
+                                pendingApprovalDescription = gateDecision.message,
+                                logMessages = (it.logMessages + "SafetyGate stopped step ${step.stepId}: ${gateDecision.message}").takeLast(MAX_LOG_LINES)
+                            )
+                        }
+                        emitSpokenReply(gateDecision.message, SpokenReplyMode.NONE)
+                        return
+                    }
+                    is SafetyGateDecision.HandoverToUser -> {
+                        appendChatMessage(ChatRole.ASSISTANT, gateDecision.message)
+                        _state.update {
+                            it.copy(
+                                currentState = ExecutionState.HANDOVER_USER,
+                                pauseReason = AgentPauseReason.CAPTCHA_HANDOVER,
+                                pendingApprovalDescription = gateDecision.message,
+                                logMessages = (it.logMessages + "SafetyGate handover at step ${step.stepId}: ${gateDecision.message}").takeLast(MAX_LOG_LINES)
+                            )
+                        }
+                        emitSpokenReply(gateDecision.message, SpokenReplyMode.NONE)
+                        return
+                    }
+                    is SafetyGateDecision.DenyAction -> {
+                        appendLog("SafetyGate denied step ${step.stepId}: ${gateDecision.reason}")
+                        if (step.isOptional) continue
+                        appendChatMessage(ChatRole.ASSISTANT, gateDecision.reason)
+                        _state.update { it.copy(currentState = ExecutionState.FAILED) }
+                        return
+                    }
+                    is SafetyGateDecision.RequireUserConfirmation -> {
+                        pendingExecution = PendingExecution(task, controller, executionPlan, i, currentObs.computeFingerprint())
+                        val approveMsg = "Approval required: ${gateDecision.reason} (${step.description}). Say ok or tap Approve."
+                        appendChatMessage(ChatRole.ASSISTANT, approveMsg)
+                        _state.update {
+                            it.copy(
+                                currentState = ExecutionState.WAITING_APPROVAL,
+                                currentStepIndex = i + 1,
+                                pendingApprovalDescription = "${step.description} (Risk: ${gateDecision.riskLevel})"
+                            )
+                        }
+                        emitSpokenReply(approveMsg, SpokenReplyMode.CONFIRMATION_LISTEN)
+                        return
+                    }
+                    SafetyGateDecision.Allow -> Unit
+                }
+            }
+
             // Smart Voice-Driven Call Confirmation, Multi-Contact Disambiguation & Preferred Contact Memory!
             val callMode = memoryRepository?.systemMemoryDataStore?.callConfirmationModeFlow?.firstOrNull()
                 ?.let { CallConfirmationMode.fromKey(it) } ?: CallConfirmationMode.CONFIRM_BEFORE_CALL
@@ -1341,6 +1497,51 @@ class AIOrchestrator(
                     val prefDigits = pref.phoneNumber.filter { it.isDigit() }.takeLast(10)
                     matches.firstOrNull { it.phoneNumber.filter { d -> d.isDigit() }.takeLast(10) == prefDigits }
                 }
+                val isSavedPreferredDirect = callMode == CallConfirmationMode.DIRECT_CALL && preferredMatch != null
+                val callGateDecision = actionSafetyGate.evaluateAction(
+                    action = resolvedAction,
+                    context = SafetyContext(
+                        foregroundPackage = livePkg,
+                        observation = currentObs,
+                        operationMode = _state.value.operationMode,
+                        strictConfirmation = true,
+                        isSavedPreferredDirectCall = isSavedPreferredDirect
+                    )
+                )
+                when (callGateDecision) {
+                    is SafetyGateDecision.StopTask -> {
+                        appendChatMessage(ChatRole.ASSISTANT, callGateDecision.message)
+                        _state.update {
+                            it.copy(
+                                currentState = ExecutionState.HARD_PAUSED,
+                                pauseReason = callGateDecision.reason,
+                                pendingApprovalDescription = callGateDecision.message
+                            )
+                        }
+                        emitSpokenReply(callGateDecision.message, SpokenReplyMode.NONE)
+                        return
+                    }
+                    is SafetyGateDecision.HandoverToUser -> {
+                        appendChatMessage(ChatRole.ASSISTANT, callGateDecision.message)
+                        _state.update {
+                            it.copy(
+                                currentState = ExecutionState.HANDOVER_USER,
+                                pauseReason = AgentPauseReason.CAPTCHA_HANDOVER,
+                                pendingApprovalDescription = callGateDecision.message
+                            )
+                        }
+                        emitSpokenReply(callGateDecision.message, SpokenReplyMode.NONE)
+                        return
+                    }
+                    is SafetyGateDecision.DenyAction -> {
+                        appendChatMessage(ChatRole.ASSISTANT, callGateDecision.reason)
+                        _state.update { it.copy(currentState = ExecutionState.FAILED) }
+                        return
+                    }
+                    SafetyGateDecision.Allow,
+                    is SafetyGateDecision.RequireUserConfirmation -> Unit
+                }
+
                 val chosenApp = resolvedAction.callApp ?: preferred?.lastUsedChannel?.takeIf { it != "sim" && resolvedAction.isVideoCall }
                 val effectiveSim = resolvedAction.simHint ?: preferred?.lastSimHint
                 val actionWord = if (resolvedAction.isVideoCall) "video call" else "call"
@@ -1354,7 +1555,8 @@ class AIOrchestrator(
                     // Single match or remembered preferred contact
                     preferredMatch != null || matches.size == 1 -> {
                         val targetContact = preferredMatch ?: matches.first()
-                        if (callMode == CallConfirmationMode.DIRECT_CALL) {
+                        // Direct Call allowed ONLY when ActionSafetyGate returns Allow (saved preferred contact in DIRECT_CALL mode)
+                        if (callGateDecision is SafetyGateDecision.Allow && isSavedPreferredDirect) {
                             executeResolvedVoiceCall(targetContact, aliasKey, effectiveSim, chosenApp, resolvedAction.isVideoCall)
                             return
                         }
@@ -1394,6 +1596,67 @@ class AIOrchestrator(
                         return
                     }
                 }
+            } else if (resolvedAction is UIAction.PlaceCall) {
+                val callGateDecision = actionSafetyGate.evaluateAction(
+                    action = resolvedAction,
+                    context = SafetyContext(
+                        foregroundPackage = livePkg,
+                        observation = currentObs,
+                        operationMode = _state.value.operationMode,
+                        strictConfirmation = true,
+                        userConfirmedThisAction = skipApprovalForFirst && i == startIndex
+                    )
+                )
+                when (callGateDecision) {
+                    is SafetyGateDecision.StopTask -> {
+                        appendChatMessage(ChatRole.ASSISTANT, callGateDecision.message)
+                        _state.update {
+                            it.copy(
+                                currentState = ExecutionState.HARD_PAUSED,
+                                pauseReason = callGateDecision.reason,
+                                pendingApprovalDescription = callGateDecision.message,
+                                logMessages = (it.logMessages + "SafetyGate stopped step ${step.stepId}: ${callGateDecision.message}").takeLast(MAX_LOG_LINES)
+                            )
+                        }
+                        emitSpokenReply(callGateDecision.message, SpokenReplyMode.NONE)
+                        return
+                    }
+                    is SafetyGateDecision.HandoverToUser -> {
+                        appendChatMessage(ChatRole.ASSISTANT, callGateDecision.message)
+                        _state.update {
+                            it.copy(
+                                currentState = ExecutionState.HANDOVER_USER,
+                                pauseReason = AgentPauseReason.CAPTCHA_HANDOVER,
+                                pendingApprovalDescription = callGateDecision.message,
+                                logMessages = (it.logMessages + "SafetyGate handover at step ${step.stepId}: ${callGateDecision.message}").takeLast(MAX_LOG_LINES)
+                            )
+                        }
+                        emitSpokenReply(callGateDecision.message, SpokenReplyMode.NONE)
+                        return
+                    }
+                    is SafetyGateDecision.DenyAction -> {
+                        appendLog("SafetyGate denied step ${step.stepId}: ${callGateDecision.reason}")
+                        if (step.isOptional) continue
+                        appendChatMessage(ChatRole.ASSISTANT, callGateDecision.reason)
+                        _state.update { it.copy(currentState = ExecutionState.FAILED) }
+                        return
+                    }
+                    is SafetyGateDecision.RequireUserConfirmation -> {
+                        pendingExecution = PendingExecution(task, controller, executionPlan, i, currentObs.computeFingerprint())
+                        val approveMsg = "Approval required: ${callGateDecision.reason} (${step.description}). Say ok or tap Approve."
+                        appendChatMessage(ChatRole.ASSISTANT, approveMsg)
+                        _state.update {
+                            it.copy(
+                                currentState = ExecutionState.WAITING_APPROVAL,
+                                currentStepIndex = i + 1,
+                                pendingApprovalDescription = "${step.description} (Risk: ${callGateDecision.riskLevel})"
+                            )
+                        }
+                        emitSpokenReply(approveMsg, SpokenReplyMode.CONFIRMATION_LISTEN)
+                        return
+                    }
+                    SafetyGateDecision.Allow -> Unit
+                }
             }
 
             val needsApproval = if (resolvedAction is UIAction.PlaceCall) {
@@ -1413,7 +1676,7 @@ class AIOrchestrator(
                         currentStepIndex = i + 1,
                         pendingApprovalDescription = "${step.description} (Risk: ${step.riskLevel})",
                         logMessages = (it.logMessages +
-                            "High-risk action requires user approval: ${step.description} (Risk: ${step.riskLevel}, Mode: ${autonomyPolicy.getMode()})")
+                            "High-risk action requires user approval: ${step.description} (Risk: ${step.riskLevel})")
                             .takeLast(MAX_LOG_LINES)
                     )
                 }
@@ -1451,7 +1714,13 @@ class AIOrchestrator(
                 )
             }
 
-            val (actionResult, toolMessage) = executeNativeOrControllerAction(resolvedAction, controller, currentObs, traceId)
+            val (actionResult, toolMessage) = executeNativeOrControllerAction(
+                action = resolvedAction,
+                controller = controller,
+                currentObs = currentObs,
+                traceId = traceId,
+                userConfirmedThisAction = shouldSkipApproval
+            )
             appendLog("Action result status: ${actionResult.status}, errorCode: ${actionResult.errorCode}")
             if (!toolMessage.isNullOrBlank()) {
                 appendLog("Response: $toolMessage")
@@ -1565,12 +1834,25 @@ class AIOrchestrator(
         action: UIAction,
         controller: DeviceController,
         currentObs: ScreenObservation,
-        traceId: String
+        traceId: String,
+        userConfirmedThisAction: Boolean = false
     ): Pair<ActionResult, String?> {
         val sysTools = systemToolsAdapter
         val commTools = communicationToolsAdapter
+        val livePkg = editionCapabilities.liveForegroundPackageProvider().invoke() ?: currentObs.packageName
+        val baseSafetyCtx = SafetyContext(
+            foregroundPackage = livePkg,
+            observation = currentObs,
+            operationMode = _state.value.operationMode,
+            strictConfirmation = true,
+            userConfirmedThisAction = userConfirmedThisAction
+        )
         return when (action) {
             is UIAction.TakeScreenshot -> {
+                if (!editionCapabilities.supportsPhoneAutomation) {
+                    return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to
+                        "Automated screenshots require Jarvis Power Edition."
+                }
                 val res = controller.takeScreenshot()
                 val msg = if (res.status == ExecutionState.COMPLETED) "Screenshot captured." else "Could not take screenshot (${res.errorCode}). Ensure Accessibility Service is enabled."
                 res.copy(traceId = traceId) to msg
@@ -1632,7 +1914,10 @@ class AIOrchestrator(
                 res.copy(traceId = traceId) to msg
             }
             is UIAction.LaunchTarget -> {
-                val res = controller.executeAction(action).let { r -> if (r.traceId.isBlank()) r.copy(traceId = traceId) else r }
+                val res = when (val outcome = guardedActionDispatcher.dispatch(controller, action, context = baseSafetyCtx)) {
+                    is GuardedDispatchOutcome.Executed -> outcome.result
+                    is GuardedDispatchOutcome.Blocked -> guardedActionDispatcher.blockedActionResult(outcome.decision, traceId)
+                }.let { r -> if (r.traceId.isBlank()) r.copy(traceId = traceId) else r }
                 res to null
             }
             is UIAction.PlayMedia -> {
@@ -1655,9 +1940,23 @@ class AIOrchestrator(
                         targetHint = StepTargetHint.FIRST_VIDEO_RESULT
                     )
                     val tapAction = resolveActionTarget(firstVideoStep, liveObs)
-                    val tapRes = controller.executeAction(tapAction)
-                    if (tapRes.status == ExecutionState.COMPLETED) {
-                        return tapRes.copy(traceId = traceId) to "Playing '${action.query}' on YouTube."
+                    val tapOutcome = guardedActionDispatcher.dispatch(
+                        controller = controller,
+                        action = tapAction,
+                        context = SafetyContext(
+                            foregroundPackage = editionCapabilities.liveForegroundPackageProvider().invoke() ?: liveObs.packageName,
+                            observation = liveObs,
+                            strictConfirmation = true
+                        )
+                    )
+                    when (tapOutcome) {
+                        is GuardedDispatchOutcome.Executed -> if (tapOutcome.result.status == ExecutionState.COMPLETED) {
+                            return tapOutcome.result.copy(traceId = traceId) to "Playing '${action.query}' on YouTube."
+                        }
+                        is GuardedDispatchOutcome.Blocked -> {
+                            return guardedActionDispatcher.blockedActionResult(tapOutcome.decision, traceId) to
+                                safetyDecisionMessage(tapOutcome.decision)
+                        }
                     }
                 }
                 res.copy(traceId = traceId) to msg
@@ -1673,16 +1972,50 @@ class AIOrchestrator(
                     appendLog("Generic app launched. Executing manual search fallback...")
                     kotlinx.coroutines.delay(1500L) // Wait for app to render
                     
-                    // Tap search bar 
+                    // Tap search bar only after passing GuardedActionDispatcher
+                    val liveObsForSearch = try { controller.observeScreen() } catch (_: Exception) { currentObs }
                     val tapTarget = UiTarget(text = "Search", viewIdResourceName = "search")
-                    controller.executeAction(UIAction.Tap(tapTarget))
+                    val tapAction = UIAction.Tap(tapTarget)
+                    val searchSafetyCtx = SafetyContext(
+                        foregroundPackage = editionCapabilities.liveForegroundPackageProvider().invoke() ?: liveObsForSearch.packageName,
+                        observation = liveObsForSearch,
+                        strictConfirmation = true
+                    )
+                    val tapOutcome = guardedActionDispatcher.dispatch(
+                        controller = controller,
+                        action = tapAction,
+                        context = searchSafetyCtx
+                    )
+                    if (tapOutcome is GuardedDispatchOutcome.Blocked) {
+                        return guardedActionDispatcher.blockedActionResult(tapOutcome.decision, traceId) to
+                            safetyDecisionMessage(tapOutcome.decision)
+                    }
                     
                     kotlinx.coroutines.delay(1000L)
                     
-                    // Input the text and submit
-                    val inputRes = controller.executeAction(UIAction.InputText(action.query, UiTarget(), submit = true))
-                    if (inputRes.status == ExecutionState.COMPLETED) {
-                        return inputRes.copy(traceId = traceId) to "Searched '${action.query}' manually in ${action.appNameOrPackage}."
+                    // Input the text and submit through GuardedActionDispatcher
+                    val postTapObs = try { controller.observeScreen() } catch (_: Exception) { liveObsForSearch }
+                    val inputAction = UIAction.InputText(action.query, UiTarget(), submit = true)
+                    val inputOutcome = guardedActionDispatcher.dispatch(
+                        controller = controller,
+                        action = inputAction,
+                        context = SafetyContext(
+                            foregroundPackage = editionCapabilities.liveForegroundPackageProvider().invoke() ?: postTapObs.packageName,
+                            observation = postTapObs,
+                            strictConfirmation = true
+                        )
+                    )
+                    when (inputOutcome) {
+                        is GuardedDispatchOutcome.Blocked -> {
+                            return guardedActionDispatcher.blockedActionResult(inputOutcome.decision, traceId) to
+                                safetyDecisionMessage(inputOutcome.decision)
+                        }
+                        is GuardedDispatchOutcome.Executed -> {
+                            if (inputOutcome.result.status == ExecutionState.COMPLETED) {
+                                return inputOutcome.result.copy(traceId = traceId) to
+                                    "Searched '${action.query}' manually in ${action.appNameOrPackage}."
+                            }
+                        }
                     }
                 }
                 
@@ -1692,7 +2025,11 @@ class AIOrchestrator(
                 val engineKey = memoryRepository?.systemMemoryDataStore?.defaultSearchEngineFlow?.firstOrNull()
                 val engine = SearchEngine.fromKey(engineKey)
                 appendLog("Searching '${action.query}' in-app using ${engine.label}...")
-                val searchResult = WebSearchTool.search(action.query, engine)
+                val searchResult = if (LocalWeatherHelper.isLocalWeatherQuery(action.query) && appContext != null) {
+                    LocalWeatherHelper.searchLocalWeather(appContext!!, engine)
+                } else {
+                    WebSearchTool.search(action.query, engine)
+                }
                 val activeLlm = getActiveLlmProvider()
                 val contextText = buildString {
                     if (searchResult.summary.isNotBlank()) appendLine(searchResult.summary)
@@ -1715,6 +2052,18 @@ class AIOrchestrator(
                 ActionResult(ExecutionState.COMPLETED, traceId = traceId) to finalAnswer
             }
             is UIAction.ReadActiveScreen -> {
+                if (!editionCapabilities.supportsPhoneAutomation) {
+                    return ActionResult(ExecutionState.FAILED, ErrorCode.CAPABILITY_UNAVAILABLE, traceId = traceId) to
+                        "Screen reading requires Jarvis Power Edition."
+                }
+                val readSafety = actionSafetyGate.evaluateScreenForReadOrCapture(
+                    observation = currentObs,
+                    liveForegroundPackage = editionCapabilities.liveForegroundPackageProvider().invoke()
+                )
+                if (readSafety !is SafetyGateDecision.Allow) {
+                    return ActionResult(ExecutionState.HARD_PAUSED, ErrorCode.PERMISSION_NOT_GRANTED, traceId = traceId) to
+                        safetyDecisionMessage(readSafety)
+                }
                 val screenText = currentObs.elements
                     .mapNotNull { it.text ?: it.contentDescription }
                     .filter { it.isNotBlank() && it != "[REDACTED]" }
@@ -1742,10 +2091,21 @@ class AIOrchestrator(
                 ActionResult(ExecutionState.COMPLETED, traceId = traceId) to reply
             }
             else -> {
-                val res = controller.executeAction(action).let { r -> if (r.traceId.isBlank()) r.copy(traceId = traceId) else r }
+                val res = when (val outcome = guardedActionDispatcher.dispatch(controller, action, context = baseSafetyCtx)) {
+                    is GuardedDispatchOutcome.Executed -> outcome.result
+                    is GuardedDispatchOutcome.Blocked -> guardedActionDispatcher.blockedActionResult(outcome.decision, traceId)
+                }.let { r -> if (r.traceId.isBlank()) r.copy(traceId = traceId) else r }
                 res to null
             }
         }
+    }
+
+    private fun safetyDecisionMessage(decision: SafetyGateDecision): String = when (decision) {
+        is SafetyGateDecision.StopTask -> decision.message
+        is SafetyGateDecision.HandoverToUser -> decision.message
+        is SafetyGateDecision.DenyAction -> decision.reason
+        is SafetyGateDecision.RequireUserConfirmation -> decision.reason
+        SafetyGateDecision.Allow -> ""
     }
 
     private fun resolveActionTarget(step: PlanStep, liveObs: ScreenObservation): UIAction {
@@ -1834,8 +2194,6 @@ class AIOrchestrator(
 
     override fun onCleared() {
         super.onCleared()
-        cachedShizukuAdapter?.unregisterLifecycleListeners()
-        cachedShizukuAdapter = null
     }
 
     private fun formatAction(action: UIAction): String = when (action) {

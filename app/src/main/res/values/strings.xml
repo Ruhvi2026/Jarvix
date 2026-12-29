@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Jarvix</string>
-    <string name="accessibility_service_label">JarviX Assistant</string>
-    <string name="accessibility_service_description">Jarvix Accessibility Service for automated gestures and semantics observation</string>
+    <string name="app_name">Jarvis</string>
+    <string name="accessibility_service_label">Jarvis Assistant</string>
+    <string name="accessibility_service_description">Jarvis Accessibility Service for automated gestures and semantics observation</string>
 </resources>

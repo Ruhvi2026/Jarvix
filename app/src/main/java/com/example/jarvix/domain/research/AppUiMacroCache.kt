@@ -2,8 +2,13 @@ package com.example.jarvix.domain.research
 
 import com.example.jarvix.data.repository.MemoryRepository
 import com.example.jarvix.domain.DeviceController
+import com.example.jarvix.domain.execution.GuardedActionDispatcher
+import com.example.jarvix.domain.execution.GuardedDispatchOutcome
+import com.example.jarvix.domain.guardrails.ActionSafetyGate
+import com.example.jarvix.domain.guardrails.SafetyContext
 import com.example.jarvix.domain.model.ExecutionState
 import com.example.jarvix.domain.model.ScreenObservation
+import com.example.jarvix.domain.model.UIAction
 import com.example.jarvix.domain.model.UiTarget
 import kotlinx.coroutines.delay
 
@@ -58,12 +63,14 @@ class AppUiMacroCache(
 
     /**
      * Attempts a zero-LLM fast search using the cached [SearchMacro] when the selector
-     * matches a visible node on the live [ScreenObservation].
+     * matches a visible node on the live [ScreenObservation], gated via [GuardedActionDispatcher].
      */
     suspend fun tryExecuteCachedSearch(
         controller: DeviceController,
         macro: SearchMacro,
-        query: String
+        query: String,
+        safetyGate: ActionSafetyGate = ActionSafetyGate(),
+        liveForegroundPackageProvider: () -> String? = { null }
     ): Boolean {
         val obs: ScreenObservation = try {
             controller.observeScreen()
@@ -80,19 +87,47 @@ class AppUiMacroCache(
                 )
         } ?: return false
 
+        val dispatcher = GuardedActionDispatcher(safetyGate)
         val tapTarget = UiTarget(
             text = searchNode.text,
             contentDescription = searchNode.contentDescription,
             viewIdResourceName = searchNode.viewIdResourceName,
             bounds = searchNode.bounds
         )
-        val tapRes = controller.tap(tapTarget)
-        if (tapRes.status != ExecutionState.COMPLETED) return false
+        val tapOutcome = dispatcher.dispatch(
+            controller = controller,
+            action = UIAction.Tap(tapTarget),
+            targetElement = searchNode,
+            context = SafetyContext(
+                foregroundPackage = liveForegroundPackageProvider() ?: obs.packageName,
+                observation = obs,
+                strictConfirmation = true
+            )
+        )
+        if (tapOutcome !is GuardedDispatchOutcome.Executed ||
+            tapOutcome.result.status != ExecutionState.COMPLETED
+        ) {
+            return false
+        }
 
         delay(450L)
+        val postObs = try {
+            controller.observeScreen()
+        } catch (_: Exception) {
+            obs
+        }
         val inputTarget = UiTarget(viewIdResourceName = macro.inputRid)
-        val typeRes = controller.inputText(query, inputTarget, submit = true)
-        return typeRes.status == ExecutionState.COMPLETED
+        val typeOutcome = dispatcher.dispatch(
+            controller = controller,
+            action = UIAction.InputText(query, inputTarget, submit = true),
+            context = SafetyContext(
+                foregroundPackage = liveForegroundPackageProvider() ?: postObs.packageName,
+                observation = postObs,
+                strictConfirmation = true
+            )
+        )
+        return typeOutcome is GuardedDispatchOutcome.Executed &&
+            typeOutcome.result.status == ExecutionState.COMPLETED
     }
 
     companion object {

@@ -4,11 +4,12 @@ import android.content.Context
 import com.example.jarvix.data.datastore.SystemMemoryDataStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -90,6 +91,14 @@ class CloudGatewayLlmProvider(
         }
 
         var connection: HttpURLConnection? = null
+        val cancellationHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                try {
+                    connection?.disconnect()
+                } catch (_: Exception) {
+                }
+            }
+        }
         try {
             val effectiveTimeout = options.timeoutMillis ?: timeoutMillis
             connection = openJsonPostConnection(targetUrl, key, effectiveTimeout)
@@ -174,6 +183,7 @@ class CloudGatewayLlmProvider(
         } catch (e: CancellationException) {
             throw e
         } finally {
+            cancellationHandle.dispose()
             connection?.disconnect()
         }
     }.flowOn(Dispatchers.IO)

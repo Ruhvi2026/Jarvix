@@ -44,51 +44,21 @@ class AutonomyPolicyTest {
     }
 
     @Test
-    fun testDefaultModeIsControlled() {
-        assertEquals(AutonomyMode.CONTROLLED, policy.getMode())
-    }
-
-    @Test
-    fun testSetMode() {
-        policy.setMode(AutonomyMode.ADVANCED_AUTONOMOUS)
-        assertEquals(AutonomyMode.ADVANCED_AUTONOMOUS, policy.getMode())
-
-        policy.setMode(AutonomyMode.CONTROLLED)
-        assertEquals(AutonomyMode.CONTROLLED, policy.getMode())
-    }
-
-    @Test
-    fun testControlledModeApprovalRequirements() {
-        policy.setMode(AutonomyMode.CONTROLLED)
-
-        assertFalse("LOW risk tool should not require approval in CONTROLLED mode",
+    fun testApprovalRequirements() {
+        assertFalse("LOW risk tool should not require approval",
             policy.shouldRequireUserApproval(lowRiskTool))
 
-        assertTrue("MEDIUM risk tool should require approval in CONTROLLED mode",
+        assertTrue("MEDIUM risk tool should require approval",
             policy.shouldRequireUserApproval(mediumRiskTool))
 
-        assertTrue("HIGH risk tool should require approval in CONTROLLED mode",
+        assertTrue("HIGH risk tool should require approval",
             policy.shouldRequireUserApproval(highRiskTool))
 
-        assertTrue("CRITICAL risk tool should require approval in CONTROLLED mode",
+        assertTrue("CRITICAL risk tool should require approval",
             policy.shouldRequireUserApproval(criticalRiskTool))
-    }
 
-    @Test
-    fun testAdvancedAutonomousModeApprovalRequirements() {
-        policy.setMode(AutonomyMode.ADVANCED_AUTONOMOUS)
-
-        assertFalse("LOW risk tool should not require approval in ADVANCED_AUTONOMOUS mode",
-            policy.shouldRequireUserApproval(lowRiskTool))
-
-        assertFalse("MEDIUM risk tool should not require approval in ADVANCED_AUTONOMOUS mode",
-            policy.shouldRequireUserApproval(mediumRiskTool))
-
-        assertFalse("HIGH risk tool should not require approval in ADVANCED_AUTONOMOUS mode",
-            policy.shouldRequireUserApproval(highRiskTool))
-
-        assertTrue("CRITICAL risk tool should require approval in ADVANCED_AUTONOMOUS mode",
-            policy.shouldRequireUserApproval(criticalRiskTool))
+        assertTrue("place_call must always require approval",
+            policy.shouldRequireUserApproval(Tool("place_call", "Call contact", riskLevel = RiskLevel.LOW)))
     }
 
     @Test
@@ -97,6 +67,8 @@ class AutonomyPolicyTest {
         assertTrue(policy.canExecuteTool(mediumRiskTool))
         assertTrue(policy.canExecuteTool(highRiskTool))
         assertTrue(policy.canExecuteTool(criticalRiskTool))
+        assertFalse(policy.canExecuteTool(Tool("payment", "Executes payment", riskLevel = RiskLevel.CRITICAL)))
+        assertFalse(policy.canExecuteTool(Tool("upi_transfer", "UPI money transfer", riskLevel = RiskLevel.CRITICAL)))
     }
 
     @Test

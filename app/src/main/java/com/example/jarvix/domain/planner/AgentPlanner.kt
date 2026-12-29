@@ -11,6 +11,7 @@ import com.example.jarvix.domain.model.ScreenObservation
 import com.example.jarvix.domain.model.UIAction
 import com.example.jarvix.domain.model.UiTarget
 import com.example.jarvix.domain.model.VerificationResult
+import com.example.jarvix.domain.tools.LocalWeatherHelper
 import java.util.Locale
 
 enum class StepTargetHint {
@@ -169,7 +170,9 @@ interface AgentPlanner {
  *   - App mentioned ("search X on Google/Chrome/ChatGPT/YouTube") -> SearchInApp / multi-step YouTube workflow
  * - Compound multi-step workflows (YouTube search/play, Camera photo/video, Open X and search Y)
  */
-class DefaultAgentPlanner : AgentPlanner {
+class DefaultAgentPlanner(
+    private val supportsPhoneAutomation: Boolean = true
+) : AgentPlanner {
 
     override fun createPlan(
         taskPrompt: String,
@@ -189,12 +192,18 @@ class DefaultAgentPlanner : AgentPlanner {
         if (segments.size > 1) {
             val compoundSteps = buildCompoundPlan(segments, screenObservation, appResolver)
             if (compoundSteps != null && compoundSteps.isNotEmpty()) {
+                if (!supportsPhoneAutomation && compoundSteps.any { it.action is UIAction.TakeScreenshot || it.action is UIAction.ReadActiveScreen }) {
+                    return invalidPlan(taskPrompt, "STANDARD_EDITION_UNSUPPORTED: Screen reading and screenshots require Jarvis Power edition.")
+                }
                 return ExecutionPlan(taskPrompt, compoundSteps, compoundSteps.maxOf { it.riskLevel }, true)
             }
         }
 
         // 2. Universal native assistant commands (single-step fast paths)
         buildUniversalAssistantStep(cleanTask, appResolver)?.let { step ->
+            if (!supportsPhoneAutomation && (step.action is UIAction.TakeScreenshot || step.action is UIAction.ReadActiveScreen)) {
+                return invalidPlan(taskPrompt, "STANDARD_EDITION_UNSUPPORTED: Screen reading and screenshots require Jarvis Power edition.")
+            }
             return ExecutionPlan(taskPrompt, listOf(step), step.riskLevel, true)
         }
 
@@ -403,6 +412,16 @@ class DefaultAgentPlanner : AgentPlanner {
             if (dest.isNotBlank()) {
                 return PlanStep(1, "Navigate to '$dest'", UIAction.OpenMapsNavigation(dest))
             }
+        }
+
+        // Local weather & forecast queries (uses Coarse Location via LocalWeatherHelper when available)
+        if (LocalWeatherHelper.isLocalWeatherQuery(lower)) {
+            return PlanStep(
+                stepId = 1,
+                description = "Check local weather for '$cleanTask'",
+                action = UIAction.InAppWebSearch(cleanTask),
+                riskLevel = RiskLevel.LOW
+            )
         }
 
         // Dual Search Rule:

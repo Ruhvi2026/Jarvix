@@ -12,7 +12,7 @@ import kotlinx.coroutines.CancellationException
 object ComparisonSynthesizer {
 
     private val SYNTHESIS_SYSTEM_PROMPT = """
-        You are JarviX Comparison Analyst.
+        You are Jarvis Comparison Analyst.
         Given structured extracted data from multiple apps/websites, produce a clear, honest comparison.
         Rules:
         - NEVER invent prices, timings, or items that are not present in the JSON data.
@@ -196,7 +196,7 @@ object ComparisonSynthesizer {
 
         // If the LLM generates a valid markdown table but skips the surrounding text,
         // or just generates the markdown without the explicit markers, fall back to our deterministic markdown.
-        val finalMarkdown = if (reportBody.contains("|") && reportBody.contains("-")) {
+        val finalMarkdown = if (reportBody.contains("|") && (reportBody.contains("-") || reportBody.contains("–") || reportBody.lines().count { it.contains("|") } >= 2)) {
             reportBody.ifBlank { bestPick }
         } else {
             buildDeterministicFallbackReport(plan, cellResults).markdownSummary

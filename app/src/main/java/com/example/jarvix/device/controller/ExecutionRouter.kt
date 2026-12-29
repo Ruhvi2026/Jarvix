@@ -1,9 +1,6 @@
 package com.example.jarvix.device.controller
 
 import android.os.Build
-import com.example.jarvix.device.adapter.AccessibilityDeviceAdapter
-import com.example.jarvix.device.adapter.MobileRunBridgeAdapter
-import com.example.jarvix.device.adapter.ShizukuDeviceAdapter
 import com.example.jarvix.domain.DeviceController
 import com.example.jarvix.domain.model.ActionResult
 import com.example.jarvix.domain.model.DeviceInfo
@@ -19,9 +16,9 @@ import kotlinx.coroutines.CancellationException
  * ExecutionRouter routes device execution across available controller adapters
  * in strict priority order:
  * 1. Official APIs (if configured)
- * 2. Accessibility Service (native AccessibilityDeviceAdapter)
- * 3. Shizuku (ShizukuDeviceAdapter)
- * 4. MobileRunBridge (MobileRunBridgeAdapter)
+ * 2. Accessibility Service (Power edition)
+ * 3. Shizuku (Power edition)
+ * 4. MobileRunBridge (Power edition)
  */
 class ExecutionRouter(
     val officialApiAdapter: DeviceController? = null,
@@ -57,14 +54,7 @@ class ExecutionRouter(
         return getOrderedAdapters().firstOrNull { isAdapterAvailable(it) }
     }
 
-    private fun isAdapterAvailable(adapter: DeviceController): Boolean {
-        return when (adapter) {
-            is AccessibilityDeviceAdapter -> adapter.isServiceConnected()
-            is ShizukuDeviceAdapter -> adapter.isShizukuAvailable()
-            is MobileRunBridgeAdapter -> adapter.isConfigured()
-            else -> true
-        }
-    }
+    private fun isAdapterAvailable(adapter: DeviceController): Boolean = adapter.isAdapterAvailable()
 
     override suspend fun getDeviceInfo(): DeviceInfo {
         for (adapter in getOrderedAdapters()) {

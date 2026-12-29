@@ -12,7 +12,7 @@ class FakeSttProvider(
     private val name: String = "Fake STT Provider",
     var available: Boolean = true,
     var supportedLocalesList: List<String> = listOf("en-US", "es-ES", "fr-FR"),
-    var simulatedTextResult: String = "Hello Jarvix"
+    var simulatedTextResult: String = "Hello Jarvis"
 ) : SttProvider {
 
     private var isListeningState = false

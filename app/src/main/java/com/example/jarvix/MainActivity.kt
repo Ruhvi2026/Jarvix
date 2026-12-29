@@ -40,8 +40,10 @@ import com.example.jarvix.di.JarvixContainer
 import com.example.jarvix.orchestrator.AIOrchestrator
 import com.example.jarvix.service.JarvixTileService
 import com.example.jarvix.service.WakeWordService
+import com.example.jarvix.ui.auth.AuthScreen
 import com.example.jarvix.ui.chat.ChatScreen
 import com.example.jarvix.ui.dashboard.DashboardScreen
+import com.example.jarvix.ui.navigation.AuthRoute
 import com.example.jarvix.ui.navigation.ChatRoute
 import com.example.jarvix.ui.navigation.DashboardRoute
 import com.example.jarvix.ui.navigation.OnboardingRoute
@@ -93,9 +95,8 @@ class MainActivity : ComponentActivity() {
                 val sttManager = container.sttManager
                 val autonomyPolicy = container.autonomyPolicy
                 val memoryRepository = container.memoryRepository
-                val accessibilityAdapter = container.accessibilityAdapter
-                val shizukuAdapter = container.shizukuAdapter
-                val mobileRunAdapter = container.mobileRunAdapter
+                val editionCapabilities = container.editionCapabilities
+                val debugLlmBridge = container.debugLlmBridge
                 val callStateMonitor = container.callStateMonitor
                 val earconPlayer = container.earconPlayer
                 val ttsManager = container.ttsManager
@@ -110,9 +111,13 @@ class MainActivity : ComponentActivity() {
                     if (!checkedOnboarding) {
                         checkedOnboarding = true
                         val done = memoryRepository.systemMemoryDataStore.onboardingCompletedFlow.first()
+                        val signedIn = container.authSessionStore.getSession() != null
                         if (!done && currentVoiceTrigger == 0) {
                             backStack.clear()
                             backStack.add(OnboardingRoute)
+                        } else if (!signedIn && currentVoiceTrigger == 0) {
+                            backStack.clear()
+                            backStack.add(AuthRoute)
                         }
                     }
                     // Auto-start WakeWordService on app launch if user enabled it
@@ -163,7 +168,7 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     bottomBar = {
-                        if (backStack.lastOrNull() != OnboardingRoute && !isImeVisible) {
+                        if (backStack.lastOrNull() != OnboardingRoute && backStack.lastOrNull() != AuthRoute && !isImeVisible) {
                             NavigationBar(
                                 containerColor = MaterialTheme.colorScheme.surface,
                                 contentColor = MaterialTheme.colorScheme.onSurface
@@ -221,9 +226,20 @@ class MainActivity : ComponentActivity() {
                             },
                             entryProvider = { key ->
                                 when (key) {
+                                    is AuthRoute -> NavEntry(key) {
+                                        AuthScreen(
+                                            apiClient = container.jarvisApiClient,
+                                            dataStore = memoryRepository.systemMemoryDataStore,
+                                            onAuthenticated = {
+                                                backStack.clear()
+                                                backStack.add(DashboardRoute)
+                                            }
+                                        )
+                                    }
                                     is OnboardingRoute -> NavEntry(key) {
                                         OnboardingScreen(
                                             dataStore = memoryRepository.systemMemoryDataStore,
+                                            editionCapabilities = editionCapabilities,
                                             onFinished = { testCommand ->
                                                 backStack.clear()
                                                 if (!testCommand.isNullOrBlank()) {
@@ -237,8 +253,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     is DashboardRoute -> NavEntry(key) {
                                         DashboardScreen(
-                                            accessibilityAdapter = accessibilityAdapter,
-                                            shizukuAdapter = shizukuAdapter,
+                                            editionCapabilities = editionCapabilities,
                                             onNavigateToChat = dropUnlessResumed {
                                                 backStack.clear()
                                                 backStack.add(ChatRoute("jarvis-core"))
@@ -267,13 +282,17 @@ class MainActivity : ComponentActivity() {
                                             providerManager = providerManager,
                                             sttManager = sttManager,
                                             autonomyPolicy = autonomyPolicy,
-                                            accessibilityAdapter = accessibilityAdapter,
-                                            shizukuAdapter = shizukuAdapter,
-                                            mobileRunAdapter = mobileRunAdapter,
+                                            editionCapabilities = editionCapabilities,
+                                            debugLlmBridge = debugLlmBridge,
+                                            apiClient = container.jarvisApiClient,
                                             memoryRepository = memoryRepository,
                                             onOpenOnboarding = dropUnlessResumed {
                                                 backStack.clear()
                                                 backStack.add(OnboardingRoute)
+                                            },
+                                            onSignedOut = {
+                                                backStack.clear()
+                                                backStack.add(AuthRoute)
                                             }
                                         )
                                     }

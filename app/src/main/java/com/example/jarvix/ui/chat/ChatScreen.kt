@@ -411,65 +411,67 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Offline Mode / Hybrid AI Status Banner & Force Offline Toggle Chip
-                item(key = "top_ai_status_banner") {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 4.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isForceOffline) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Row(
+                // Offline Mode / Hybrid AI Status Banner & Force Offline Toggle Chip (Debug only)
+                if (BuildConfig.DEBUG) {
+                    item(key = "top_ai_status_banner") {
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .padding(bottom = 4.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isForceOffline) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = if (isForceOffline) Icons.Rounded.CloudOff else Icons.Rounded.CheckCircle,
-                                    contentDescription = null,
-                                    tint = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    Text(
-                                        text = if (isForceOffline) "Offline Mode Active" else "Hybrid AI Mode: Online",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                    Text(
-                                        text = if (isForceOffline) "Routing: Local LLM & Native/Local STT" else "Cloud Gateway + Local Fallback",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                            }
-
-                            FilterChip(
-                                selected = isForceOffline,
-                                onClick = {
-                                    val nextState = !isForceOffline
-                                    providerManager.setForceOffline(nextState)
-                                    effectiveSttManager.setForceOffline(nextState)
-                                    isForceOffline = nextState
-                                },
-                                label = { Text(if (isForceOffline) "Offline" else "Force Offline") },
-                                leadingIcon = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.CloudOff,
-                                        contentDescription = "Toggle Force Offline Mode",
-                                        modifier = Modifier.size(16.dp)
+                                        imageVector = if (isForceOffline) Icons.Rounded.CloudOff else Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = if (isForceOffline) "Offline Mode Active" else "Hybrid AI Mode: Online",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = if (isForceOffline) "Routing: Local LLM & Native/Local STT" else "Cloud Gateway + Local Fallback",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isForceOffline) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
                                 }
-                            )
+
+                                FilterChip(
+                                    selected = isForceOffline,
+                                    onClick = {
+                                        val nextState = !isForceOffline
+                                        providerManager.setForceOffline(nextState)
+                                        effectiveSttManager.setForceOffline(nextState)
+                                        isForceOffline = nextState
+                                    },
+                                    label = { Text(if (isForceOffline) "Offline" else "Force Offline") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CloudOff,
+                                            contentDescription = "Toggle Force Offline Mode",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -759,7 +761,12 @@ fun ChatScreen(
                                             }
                                         }
                                     } else {
-                                        locationPermLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+                                        val perms = if (BuildConfig.IS_POWER_EDITION) {
+                                            arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+                                        } else {
+                                            arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                        }
+                                        locationPermLauncher.launch(perms)
                                     }
                                 },
                                 label = { Text("Detect GPS") }
@@ -800,7 +807,7 @@ fun ChatScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Say \"JarviX\" or type a command to start chatting.",
+                                text = "Say \"Hey Jarvis\" or type a command to start chatting.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

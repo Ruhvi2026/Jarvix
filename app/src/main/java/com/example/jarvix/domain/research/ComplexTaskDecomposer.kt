@@ -14,7 +14,7 @@ object ComplexTaskDecomposer {
     private const val MAX_CELLS = 12
 
     private val DECOMPOSE_SYSTEM_PROMPT = """
-        You are JarviX Task Decomposer.
+        You are Jarvis Task Decomposer.
         Break the user's complex comparison/research request into platforms and search queries.
         First check if CRITICAL details are missing:
         - For GROCERY_COMPARE: location/pincode (unless user already gave one OR confirmed the saved address).

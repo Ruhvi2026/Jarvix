@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Android 14/15 compliant foreground service (type="microphone") listening for "JarviX" / "Jarvis".
+ * Android 14/15 compliant foreground service (type="microphone") listening for "Hey Jarvis".
  * Supports toggling between legacy SpeechRecognizer loop and Silero VAD + Acoustic WakeWordEngine.
  * Automatically pauses microphone capture during any active or ringing cellular/VoIP call.
  */
@@ -68,7 +68,7 @@ class WakeWordService : Service() {
                     updateNotification("Paused during active call")
                 } else if (!manuallyPaused) {
                     wakeEngine.resume()
-                    updateNotification("Listening for \"JarviX\" / \"Jarvis\"...")
+                    updateNotification("Listening for \"Hey Jarvis\"...")
                 }
             }
         }
@@ -77,7 +77,7 @@ class WakeWordService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val wasAlreadyForeground = isRunningInForeground
         if (!wasAlreadyForeground) {
-            ensureStartedForeground("Starting JarviX Hands-Free...")
+            ensureStartedForeground("Starting Jarvis Hands-Free...")
         }
 
         when (intent?.action) {
@@ -101,7 +101,7 @@ class WakeWordService : Service() {
                     updateNotification("Wake word paused")
                 } else if (!callStateMonitor.isCallActive()) {
                     wakeEngine.resume()
-                    updateNotification("Listening for \"JarviX\" / \"Jarvis\"...")
+                    updateNotification("Listening for \"Hey Jarvis\"...")
                 }
                 return START_STICKY
             }
@@ -139,7 +139,7 @@ class WakeWordService : Service() {
             return START_NOT_STICKY
         }
 
-        updateNotification("Listening for \"JarviX\" / \"Jarvis\"...")
+        updateNotification("Listening for \"Hey Jarvis\"...")
         if (!isListeningStarted) {
             isListeningStarted = true
             startWakeEngineListening()
@@ -203,7 +203,7 @@ class WakeWordService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun ensureStartedForeground(contentText: String = "Starting JarviX Hands-Free...") {
+    private fun ensureStartedForeground(contentText: String = "Starting Jarvis Hands-Free...") {
         if (isRunningInForeground) return
         val notification = buildNotification(contentText)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -236,13 +236,13 @@ class WakeWordService : Service() {
         val contentText = if (trailingCommand.isNotBlank()) {
             "\"$trailingCommand\""
         } else {
-            "Tap to open JarviX"
+            "Tap to open Jarvis"
         }
 
         val nm = getSystemService(NotificationManager::class.java)
         val builder = NotificationCompat.Builder(this, TRIGGER_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("JarviX heard you")
+            .setContentTitle("Jarvis heard you")
             .setContentText(contentText)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
@@ -265,18 +265,18 @@ class WakeWordService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val wakeChannel = NotificationChannel(
                 CHANNEL_ID,
-                "JarviX Wake Word",
+                "Jarvis Wake Word",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Hands-free listening for the JarviX wake word"
+                description = "Hands-free listening for the Jarvis wake word"
             }
 
             val triggerChannel = NotificationChannel(
                 TRIGGER_CHANNEL_ID,
-                "JarviX Wake Trigger",
+                "Jarvis Wake Trigger",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Alerts when JarviX wake word is triggered"
+                description = "Alerts when Jarvis wake word is triggered"
             }
 
             val nm = getSystemService(NotificationManager::class.java)
@@ -309,7 +309,7 @@ class WakeWordService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("JarviX Hands-Free")
+            .setContentTitle("Jarvis Hands-Free")
             .setContentText(contentText)
             .setOngoing(true)
             .setContentIntent(openPi)

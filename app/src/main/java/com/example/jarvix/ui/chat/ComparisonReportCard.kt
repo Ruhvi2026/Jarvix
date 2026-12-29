@@ -202,7 +202,7 @@ internal fun ComparisonReportCard(
             ) {
                 OutlinedButton(onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("JarviX Comparison", report.markdownSummary))
+                    cm?.setPrimaryClip(ClipData.newPlainText("Jarvis Comparison", report.markdownSummary))
                     Toast.makeText(context, "Report copied", Toast.LENGTH_SHORT).show()
                 }) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))

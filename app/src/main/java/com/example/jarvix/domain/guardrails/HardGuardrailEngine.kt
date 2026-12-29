@@ -91,10 +91,10 @@ class HardGuardrailEngine(
         }
 
         val combinedText = buildString {
-            observation.elements.take(120).forEach { elem ->
+            observation.elements.forEach { elem ->
                 if (!elem.isVisible) return@forEach
                 elem.text?.takeIf { it != "[REDACTED]" }?.let { append(it).append('\n') }
-                elem.contentDescription?.let { append(it).append('\n') }
+                elem.contentDescription?.takeIf { it != "[REDACTED]" }?.let { append(it).append('\n') }
             }
         }.lowercase(Locale.ROOT)
 
@@ -145,7 +145,9 @@ class HardGuardrailEngine(
         targetElement: UiElement? = null,
         strictConfirmation: Boolean = true,
         allowPrePaymentReview: Boolean = false,
-        blockManualCoupons: Boolean = false
+        blockManualCoupons: Boolean = false,
+        screenObservation: ScreenObservation? = null,
+        browserUrlCandidate: String? = null
     ): GuardrailVerdict {
         when (action) {
             is UIAction.LaunchTarget -> {
@@ -154,6 +156,15 @@ class HardGuardrailEngine(
                         reason = AgentPauseReason.BANKING_BLOCKED,
                         matchedTarget = action.packageName,
                         message = "Blocked opening protected banking/UPI/password app (${action.packageName})."
+                    )
+                }
+            }
+            is UIAction.OpenWebUrl -> {
+                if (isDomainBlocked(action.url)) {
+                    return GuardrailVerdict.HardPause(
+                        reason = AgentPauseReason.BANKING_BLOCKED,
+                        matchedTarget = action.url,
+                        message = "Blocked opening protected banking or payment website (${action.url})."
                     )
                 }
             }
@@ -171,12 +182,35 @@ class HardGuardrailEngine(
             else -> Unit
         }
 
+        // Resolve TapNormalized coordinates against the live observation so blind taps cannot bypass checks
+        val resolvedTargetElement: UiElement? = targetElement ?: if (action is UIAction.TapNormalized && screenObservation != null) {
+            resolveElementAtNormalizedPoint(action.xNorm, action.yNorm, screenObservation)
+        } else {
+            null
+        }
+
         val targetText = buildString {
-            targetElement?.text?.let { append(it).append(' ') }
-            targetElement?.contentDescription?.let { append(it).append(' ') }
-            targetElement?.viewIdResourceName?.let { append(it).append(' ') }
+            resolvedTargetElement?.text?.takeIf { it != "[REDACTED]" }?.let { append(it).append(' ') }
+            resolvedTargetElement?.contentDescription?.takeIf { it != "[REDACTED]" }?.let { append(it).append(' ') }
+            resolvedTargetElement?.viewIdResourceName?.let { append(it).append(' ') }
             action.target?.allCandidateLabels()?.forEach { append(it).append(' ') }
         }.lowercase(Locale.ROOT).trim()
+
+        // Fail-closed policy for unlabelled coordinate taps in financial, checkout, or unidentified contexts
+        if (action is UIAction.TapNormalized && targetText.isBlank()) {
+            val uncertainOrFinancial = isDomainBlocked(browserUrlCandidate) ||
+                isPackageBlocked(screenObservation?.packageName) ||
+                screenObservation == null ||
+                screenObservation.packageName.isNullOrBlank() ||
+                hasUncertainFinancialScreenContext(screenObservation)
+            if (uncertainOrFinancial) {
+                return GuardrailVerdict.HardPause(
+                    reason = AgentPauseReason.PAYMENT_CONFIRM,
+                    matchedTarget = "unlabelled_tap_xy(${action.xNorm},${action.yNorm})",
+                    message = "Cannot safely identify tap target on a sensitive or uncertain screen. Please tap manually."
+                )
+            }
+        }
 
         if (targetText.isNotBlank()) {
             // Never tap manual coupon / promo / bank-offer buttons during fair base-price comparison
@@ -215,6 +249,33 @@ class HardGuardrailEngine(
         return GuardrailVerdict.Allow
     }
 
+    private fun resolveElementAtNormalizedPoint(
+        xNorm: Int,
+        yNorm: Int,
+        obs: ScreenObservation
+    ): UiElement? {
+        if (obs.screenWidth <= 0 || obs.screenHeight <= 0) return null
+        val px = ((xNorm.coerceIn(0, 1000) / 1000f) * obs.screenWidth).toInt()
+        val py = ((yNorm.coerceIn(0, 1000) / 1000f) * obs.screenHeight).toInt()
+        return obs.elements
+            .filter { it.isVisible && !it.bounds.isEmpty && it.bounds.contains(px, py) }
+            .minByOrNull { it.bounds.width().toLong() * it.bounds.height().toLong() }
+    }
+
+    private fun hasUncertainFinancialScreenContext(obs: ScreenObservation): Boolean {
+        val text = buildString {
+            obs.elements.forEach { elem ->
+                if (!elem.isVisible) return@forEach
+                elem.text?.takeIf { it != "[REDACTED]" }?.let { append(it).append(' ') }
+                elem.contentDescription?.takeIf { it != "[REDACTED]" }?.let { append(it).append(' ') }
+            }
+        }.lowercase(Locale.ROOT)
+        return STRICT_PAY_KEYWORDS.any { containsWordOrPhrase(text, it) } ||
+            PRE_PAYMENT_REVIEW_KEYWORDS.any { containsWordOrPhrase(text, it) } ||
+            CREDENTIAL_HARD_STOP_PATTERNS.any { text.contains(it) } ||
+            UNCERTAIN_FINANCIAL_MARKERS.any { containsWordOrPhrase(text, it) }
+    }
+
     private fun isNumericPinOrCardInput(elem: UiElement): Boolean {
         val hint = buildString {
             elem.contentDescription?.let { append(it).append(' ') }
@@ -232,6 +293,35 @@ class HardGuardrailEngine(
     }
 
     companion object {
+        /**
+         * Pure Kotlin redaction helper shared between NodeTreePruner and Accessibility capture
+         * so domain code never depends on power-only Android services.
+         */
+        fun redactSensitiveText(text: String?, isPassword: Boolean, inputType: Int = 0): String? {
+            if (text.isNullOrEmpty()) return text
+            val isPasswordInputType = (inputType and 0x80) != 0 || // TYPE_TEXT_VARIATION_PASSWORD
+                (inputType and 0x90) == 0x90 || // TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                (inputType and 0xE0) == 0xE0 || // TYPE_TEXT_VARIATION_WEB_PASSWORD
+                (inputType and 0x12) == 0x12 // TYPE_CLASS_NUMBER | TYPE_NUMBER_VARIATION_PASSWORD
+            return if (isPassword || isPasswordInputType) "[REDACTED]" else text
+        }
+
+        private val UNCERTAIN_FINANCIAL_MARKERS = listOf(
+            "upi",
+            "razorpay",
+            "payu",
+            "billdesk",
+            "cvv",
+            "debit card",
+            "credit card",
+            "net banking",
+            "netbanking",
+            "order summary",
+            "total payable",
+            "amount payable",
+            "select payment"
+        )
+
         val DEFAULT_BLOCKED_PACKAGES: Set<String> = setOf(
             // UPI & Wallets (India + Global)
             "com.google.android.apps.nbu.paisa.user", // Google Pay
